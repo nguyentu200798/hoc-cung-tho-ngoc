@@ -3,30 +3,46 @@ import {
   BookOpen,
   CheckCircle2,
   Download,
+  ExternalLink,
+  Link2,
   Paperclip,
   RotateCw,
+  Sparkles,
+  Upload,
   X,
 } from 'lucide-react';
 import { useState } from 'react';
 import { ASSETS, SUBJECTS_DATA } from '../data/classroomSeed';
 import type {
   LessonAttachment,
+  ReviewAssignmentLink,
+  ReviewQuizAttempt,
+  ReviewQuizSummary,
   RouteTab,
+  SiteConfig,
   SubjectId,
   SubjectItem,
   SubjectLesson,
 } from '../types/classroom';
 import { buildLessonDownloadUrl } from '../utils/lessonAttachments';
+import { sanitizeExternalHttpUrl } from '../utils/reviewQuizEngine';
 import {
   InlineDocumentAttachmentCard,
   InlineImageAttachmentCard,
 } from './LessonAttachmentViewer';
+import { OnlineReviewSection } from './OnlineReviewSection';
 
 interface StudyViewProps {
   onNavigate: (route: RouteTab) => void;
   selectedSubjectId: SubjectId | null;
   onSelectSubject: (id: SubjectId | null) => void;
   customLessons?: SubjectLesson[];
+  siteConfig?: SiteConfig;
+  currentStudentName?: string;
+  onOpenStudentPicker?: () => void;
+  reviewQuizzes?: ReviewQuizSummary[];
+  reviewAttempts?: ReviewQuizAttempt[];
+  reviewLinks?: ReviewAssignmentLink[];
 }
 
 const SUBJECT_EMOJIS: Record<SubjectId, string> = {
@@ -43,21 +59,61 @@ const SUBJECT_EMOJIS: Record<SubjectId, string> = {
   hdtn: '🌿',
 };
 
+export function mergeSubjectLessons(
+  builtInLessons: SubjectLesson[],
+  remoteLessonsForSubject: SubjectLesson[]
+): SubjectLesson[] {
+  const overrideById = new Map<string, SubjectLesson>();
+  const builtInIds = new Set(builtInLessons.map((l) => l.id));
+  const newCustomLessons: SubjectLesson[] = [];
+
+  for (const lesson of remoteLessonsForSubject) {
+    if (builtInIds.has(lesson.id)) {
+      overrideById.set(lesson.id, { ...lesson, isCustom: false });
+    } else {
+      newCustomLessons.push(lesson);
+    }
+  }
+
+  const mergedBuiltIn = builtInLessons.map((l) => overrideById.get(l.id) ?? l);
+  return [...newCustomLessons, ...mergedBuiltIn];
+}
+
 function SubjectDetail({
   subject,
+  siteConfig,
+  currentStudentName,
+  onOpenStudentPicker,
+  reviewQuizzes,
+  reviewAttempts,
+  reviewLinks,
   onBack,
   onStartPractice,
 }: {
   subject: SubjectItem;
+  siteConfig?: SiteConfig;
+  currentStudentName: string;
+  onOpenStudentPicker: () => void;
+  reviewQuizzes: ReviewQuizSummary[];
+  reviewAttempts: ReviewQuizAttempt[];
+  reviewLinks: ReviewAssignmentLink[];
   onBack: () => void;
   onStartPractice: () => void;
 }) {
+  const [subTab, setSubTab] = useState<'lessons' | 'review'>('lessons');
   const [flippedMap, setFlippedMap] = useState<Record<string, boolean>>({});
   const [lightboxImage, setLightboxImage] = useState<LessonAttachment | null>(null);
 
   const toggleCard = (key: string) => {
     setFlippedMap((prev) => ({ ...prev, [key]: !prev[key] }));
   };
+
+  const publishedQuizCount = reviewQuizzes.filter(
+    (q) => q.subjectId === subject.id && q.published
+  ).length;
+  const subjectLinks = reviewLinks.filter((l) => l.subjectId === subject.id);
+  const reviewTotalCount = publishedQuizCount + subjectLinks.length;
+  const safeHdtnUrl = sanitizeExternalHttpUrl(siteConfig?.hdtnSubmissionUrl);
 
   return (
     <div className="mx-auto max-w-[1040px] px-3.5 pt-6 pb-12 sm:px-5 md:px-8">
@@ -100,125 +156,259 @@ function SubjectDetail({
             onClick={onStartPractice}
             className="btn-violet min-h-[44px] cursor-pointer rounded-2xl px-6 py-2.5 text-center leading-tight whitespace-nowrap transition-all"
           >
-            <span className="block text-sm font-extrabold">Bắt đầu ôn tập Toán →</span>
-            <span className="block text-[11px] font-bold opacity-90">Start Math Practice</span>
+            <span className="block text-sm font-extrabold">Luyện tính nhanh Toán →</span>
+            <span className="block text-[11px] font-bold opacity-90">Quick Math Practice</span>
           </button>
         )}
       </div>
 
-      <div className="mt-6 space-y-6">
-        {subject.lessons.map((lesson) => {
-          const imageAttachments = (lesson.attachments ?? []).filter(
-            (a) => a.kind === 'image'
-          );
-          const docAttachments = (lesson.attachments ?? []).filter(
-            (a) => a.kind !== 'image'
-          );
+      {/* Subject Mode Switcher: Bài học đã học vs Ôn tập trực tuyến */}
+      <div
+        role="tablist"
+        aria-label="Chọn chế độ học hoặc ôn tập"
+        className="mt-5 inline-flex w-full flex-wrap gap-2 rounded-2xl bg-white/65 p-1.5 shadow-xs backdrop-blur-sm sm:w-auto"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'lessons'}
+          onClick={() => setSubTab('lessons')}
+          className={`inline-flex min-h-[42px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-extrabold transition-all sm:flex-initial sm:text-sm ${
+            subTab === 'lessons'
+              ? 'bg-gradient-to-r from-[#8b2cf5] to-[#e040fb] text-white shadow-sm'
+              : 'text-[#5b2358] hover:bg-white/80'
+          }`}
+        >
+          <BookOpen className="h-4 w-4" />
+          <span>Bài học đã học ({subject.lessons.length})</span>
+        </button>
 
-          return (
-            <section
-              key={lesson.id}
-              className="glass-panel rounded-3xl p-4 sm:p-6 md:p-7"
-            >
-              <div className="flex items-start gap-3">
-                <BookOpen className="mt-1 h-5 w-5 shrink-0 text-[#7d26c9]" />
-                <div className="min-w-0">
-                  <h2 className="font-display text-lg font-extrabold text-[#4f1d4b] sm:text-xl">
-                    {lesson.title}
-                  </h2>
-                  <p className="text-xs font-extrabold text-[#7d26c9]">{lesson.titleEn}</p>
-                  <p className="mt-1.5 text-sm font-bold text-[#4f1d4b]">{lesson.summary}</p>
-                  <p className="text-xs font-semibold text-[#6b4869]">{lesson.summaryEn}</p>
-                </div>
-              </div>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'review'}
+          onClick={() => setSubTab('review')}
+          className={`inline-flex min-h-[42px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-extrabold transition-all sm:flex-initial sm:text-sm ${
+            subTab === 'review'
+              ? 'bg-gradient-to-r from-[#8b2cf5] to-[#e040fb] text-white shadow-sm'
+              : 'text-[#5b2358] hover:bg-white/80'
+          }`}
+        >
+          <Sparkles className="h-4 w-4" />
+          <span>
+            Ôn tập trực tuyến{reviewTotalCount > 0 ? ` (${reviewTotalCount})` : ''}
+          </span>
+        </button>
+      </div>
 
-              {lesson.keyPoints.length > 0 && (
-                <ul className="mt-4 space-y-2.5">
-                  {lesson.keyPoints.map((point, idx) => (
-                    <li
-                      key={idx}
-                      className="flex items-start gap-2.5 rounded-2xl bg-white/55 px-4 py-3 text-sm font-semibold text-[#4f1d4b] backdrop-blur-xs"
-                    >
-                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#8a2be2]" />
-                      <span>{point}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-
-              {(imageAttachments.length > 0 || docAttachments.length > 0) && (
-                <div className="mt-5 space-y-4 border-t border-purple-200/60 pt-5">
-                  <h3 className="flex items-center gap-2 font-display text-base font-extrabold text-[#4f1d4b]">
-                    <Paperclip className="h-4 w-4 text-[#7d26c9]" />
-                    <span>Nội dung &amp; Tài liệu bài học · Lesson Materials</span>
-                  </h3>
-
-                  {imageAttachments.length > 0 && (
-                    <div className="space-y-4">
-                      {imageAttachments.map((img) => (
-                        <InlineImageAttachmentCard
-                          key={img.id}
-                          image={img}
-                          onZoom={setLightboxImage}
-                        />
-                      ))}
-                    </div>
-                  )}
-
-                  {docAttachments.length > 0 && (
-                    <div className="space-y-4">
-                      {docAttachments.map((docItem) => (
-                        <InlineDocumentAttachmentCard
-                          key={docItem.id}
-                          docItem={docItem}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {lesson.flashcards.length > 0 && (
-                <div className="mt-6">
-                  <h3 className="font-display text-base font-extrabold text-[#4f1d4b]">
-                    Thẻ ghi nhớ nhanh · Quick Flashcards
-                  </h3>
-                  <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                    {lesson.flashcards.map((card, cIdx) => {
-                      const cardKey = `${lesson.id}-${cIdx}`;
-                      const isFlipped = Boolean(flippedMap[cardKey]);
-                      return (
-                        <button
-                          key={cardKey}
-                          type="button"
-                          onClick={() => toggleCard(cardKey)}
-                          className={`flex min-h-[116px] flex-col items-center justify-center rounded-2xl border p-4 text-center transition-all ${
-                            isFlipped
-                              ? 'border-purple-300 bg-purple-600/90 text-white shadow-md backdrop-blur-md'
-                              : 'border-white/90 bg-white/65 text-[#4f1d4b] hover:bg-white/90'
-                          }`}
-                        >
-                          <span className="text-sm font-extrabold">
-                            {isFlipped ? card.back : card.front}
-                          </span>
-                          <span
-                            className={`mt-2 inline-flex items-center gap-1 text-[11px] font-bold ${
-                              isFlipped ? 'text-purple-100' : 'text-[#7d4e78]'
-                            }`}
-                          >
-                            <RotateCw className="h-3 w-3" />
-                            {isFlipped ? 'Đáp án / Answer' : 'Lật thẻ / Flip'}
-                          </span>
-                        </button>
-                      );
-                    })}
+      {subTab === 'review' ? (
+        <OnlineReviewSection
+          subject={subject}
+          quizzes={reviewQuizzes}
+          attempts={reviewAttempts}
+          reviewLinks={reviewLinks}
+          currentStudentName={currentStudentName}
+          onOpenStudentPicker={onOpenStudentPicker}
+        />
+      ) : (
+        <div className="mt-6 space-y-6">
+          {/* HDTN Video & Image Submission Link Card */}
+          {subject.id === 'hdtn' && (
+            <section className="glass-panel rounded-3xl border-2 border-emerald-200/90 bg-gradient-to-r from-emerald-50/90 via-white/90 to-teal-50/90 p-5 sm:p-6">
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-3.5">
+                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-emerald-500 text-white shadow-md">
+                    <Upload className="h-6 w-6" />
+                  </div>
+                  <div>
+                    <h2 className="font-display text-lg font-extrabold text-[#165b45] sm:text-xl">
+                      {siteConfig?.hdtnSubmissionTitle?.trim() ||
+                        'Nộp Video & Hình ảnh Hoạt động trải nghiệm'}
+                    </h2>
+                    <p className="mt-1 text-xs font-semibold text-[#2b6f59] sm:text-sm">
+                      {siteConfig?.hdtnSubmissionNote?.trim() ||
+                        'Học sinh bấm vào nút bên cạnh để mở đường link nộp video, hình ảnh thực hành Hoạt động trải nghiệm.'}
+                    </p>
                   </div>
                 </div>
-              )}
+
+                {safeHdtnUrl ? (
+                  <a
+                    href={safeHdtnUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3 text-sm font-extrabold text-white shadow-md transition-all hover:-translate-y-0.5 hover:bg-emerald-700"
+                  >
+                    <span>Nộp video / hình ảnh ngay</span>
+                    <ExternalLink className="h-4 w-4" />
+                  </a>
+                ) : (
+                  <span className="inline-flex shrink-0 items-center rounded-2xl border border-emerald-200 bg-white/80 px-4 py-2.5 text-xs font-bold text-emerald-800">
+                    Cô Tú chưa gắn đường link nộp bài (cập nhật tại mục Giáo viên)
+                  </span>
+                )}
+              </div>
             </section>
-          );
-        })}
-      </div>
+          )}
+
+          {/* Quick banner for teacher-assigned external review links in this subject */}
+          {subjectLinks.length > 0 && (
+            <section className="glass-panel rounded-3xl border border-purple-200/80 p-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="flex items-center gap-2 font-display text-base font-extrabold text-[#4f1d4b]">
+                  <Link2 className="h-4 w-4 text-[#7d26c9]" />
+                  <span>Đường link ôn tập cô giao ({subjectLinks.length})</span>
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('review')}
+                  className="cursor-pointer text-xs font-extrabold text-[#7d26c9] hover:underline"
+                >
+                  Xem mục Ôn tập trực tuyến →
+                </button>
+              </div>
+              <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {subjectLinks.map((link) => (
+                  <a
+                    key={link.id}
+                    href={link.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-between gap-3 rounded-2xl border border-purple-200 bg-white/85 px-4 py-3 text-left transition-all hover:-translate-y-0.5 hover:border-purple-400 hover:bg-white"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-extrabold text-[#4f1d4b]">
+                        {link.title}
+                      </p>
+                      {link.note && (
+                        <p className="truncate text-xs font-semibold text-[#6b4869]">
+                          {link.note}
+                        </p>
+                      )}
+                    </div>
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-purple-100 px-3 py-1.5 text-xs font-extrabold text-[#62335f]">
+                      <span>Mở link</span>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </span>
+                  </a>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {subject.lessons.map((lesson) => {
+            const imageAttachments = (lesson.attachments ?? []).filter(
+              (a) => a.kind === 'image'
+            );
+            const docAttachments = (lesson.attachments ?? []).filter(
+              (a) => a.kind !== 'image'
+            );
+
+            return (
+              <section
+                key={lesson.id}
+                className="glass-panel rounded-3xl p-4 sm:p-6 md:p-7"
+              >
+                <div className="flex items-start gap-3">
+                  <BookOpen className="mt-1 h-5 w-5 shrink-0 text-[#7d26c9]" />
+                  <div className="min-w-0">
+                    <h2 className="font-display text-lg font-extrabold text-[#4f1d4b] sm:text-xl">
+                      {lesson.title}
+                    </h2>
+                    <p className="text-xs font-extrabold text-[#7d26c9]">{lesson.titleEn}</p>
+                    <p className="mt-1.5 text-sm font-bold text-[#4f1d4b]">{lesson.summary}</p>
+                    <p className="text-xs font-semibold text-[#6b4869]">{lesson.summaryEn}</p>
+                  </div>
+                </div>
+
+                {lesson.keyPoints.length > 0 && (
+                  <ul className="mt-4 space-y-2.5">
+                    {lesson.keyPoints.map((point, idx) => (
+                      <li
+                        key={idx}
+                        className="flex items-start gap-2.5 rounded-2xl bg-white/55 px-4 py-3 text-sm font-semibold text-[#4f1d4b] backdrop-blur-xs"
+                      >
+                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#8a2be2]" />
+                        <span>{point}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {(imageAttachments.length > 0 || docAttachments.length > 0) && (
+                  <div className="mt-5 space-y-4 border-t border-purple-200/60 pt-5">
+                    <h3 className="flex items-center gap-2 font-display text-base font-extrabold text-[#4f1d4b]">
+                      <Paperclip className="h-4 w-4 text-[#7d26c9]" />
+                      <span>Nội dung &amp; Tài liệu bài học · Lesson Materials</span>
+                    </h3>
+
+                    {imageAttachments.length > 0 && (
+                      <div className="space-y-4">
+                        {imageAttachments.map((img) => (
+                          <InlineImageAttachmentCard
+                            key={img.id}
+                            image={img}
+                            onZoom={setLightboxImage}
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    {docAttachments.length > 0 && (
+                      <div className="space-y-4">
+                        {docAttachments.map((docItem) => (
+                          <InlineDocumentAttachmentCard
+                            key={docItem.id}
+                            docItem={docItem}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {lesson.flashcards.length > 0 && (
+                  <div className="mt-6">
+                    <h3 className="font-display text-base font-extrabold text-[#4f1d4b]">
+                      Câu hỏi ôn nhanh bài học · Lesson Questions ({lesson.flashcards.length})
+                    </h3>
+                    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                      {lesson.flashcards.map((card, cIdx) => {
+                        const cardKey = `${lesson.id}-${cIdx}`;
+                        const isFlipped = Boolean(flippedMap[cardKey]);
+                        return (
+                          <button
+                            key={cardKey}
+                            type="button"
+                            onClick={() => toggleCard(cardKey)}
+                            className={`flex min-h-[116px] cursor-pointer flex-col items-center justify-center rounded-2xl border p-4 text-center transition-all ${
+                              isFlipped
+                                ? 'border-purple-300 bg-purple-600/90 text-white shadow-md backdrop-blur-md'
+                                : 'border-white/90 bg-white/65 text-[#4f1d4b] hover:bg-white/90'
+                            }`}
+                          >
+                            <span className="text-sm font-extrabold">
+                              {isFlipped ? card.back : card.front}
+                            </span>
+                            <span
+                              className={`mt-2 inline-flex items-center gap-1 text-[11px] font-bold ${
+                                isFlipped ? 'text-purple-100' : 'text-[#7d4e78]'
+                              }`}
+                            >
+                              <RotateCw className="h-3 w-3" />
+                              {isFlipped ? 'Đáp án / Answer' : 'Lật thẻ / Flip'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </section>
+            );
+          })}
+        </div>
+      )}
 
       {/* Image Lightbox Preview */}
       {lightboxImage && (
@@ -273,10 +463,19 @@ export function StudyView({
   selectedSubjectId,
   onSelectSubject,
   customLessons = [],
+  siteConfig,
+  currentStudentName = '',
+  onOpenStudentPicker = () => {},
+  reviewQuizzes = [],
+  reviewAttempts = [],
+  reviewLinks = [],
 }: StudyViewProps) {
   const mergedSubjects = SUBJECTS_DATA.map((subj) => {
-    const extra = customLessons.filter((l) => l.subjectId === subj.id);
-    return extra.length > 0 ? { ...subj, lessons: [...extra, ...subj.lessons] } : subj;
+    const remoteForSubj = customLessons.filter((l) => l.subjectId === subj.id);
+    return {
+      ...subj,
+      lessons: mergeSubjectLessons(subj.lessons, remoteForSubj),
+    };
   });
 
   const activeSubject = mergedSubjects.find((s) => s.id === selectedSubjectId) ?? null;
@@ -285,6 +484,12 @@ export function StudyView({
     return (
       <SubjectDetail
         subject={activeSubject}
+        siteConfig={siteConfig}
+        currentStudentName={currentStudentName}
+        onOpenStudentPicker={onOpenStudentPicker}
+        reviewQuizzes={reviewQuizzes}
+        reviewAttempts={reviewAttempts}
+        reviewLinks={reviewLinks}
         onBack={() => onSelectSubject(null)}
         onStartPractice={() => onNavigate('practice')}
       />
@@ -296,7 +501,7 @@ export function StudyView({
       <button
         type="button"
         onClick={() => onNavigate('home')}
-        className="inline-flex items-center gap-2 text-sm font-extrabold text-[#62335f] transition-colors hover:text-[#4f1d4b]"
+        className="inline-flex cursor-pointer items-center gap-2 text-sm font-extrabold text-[#62335f] transition-colors hover:text-[#4f1d4b]"
       >
         <img
           src={ASSETS.btnHomepage}
@@ -316,40 +521,59 @@ export function StudyView({
           className="sticker-shadow h-36 w-auto object-contain md:h-48"
         />
         <h1 className="font-display mt-1 text-lg font-extrabold text-[#4f1d4b] md:text-xl">
-          Học tập · Learning
+          Bài học đã học &amp; Ôn tập trực tuyến · Learning &amp; Online Review
         </h1>
       </div>
 
-      {/* Large Balanced Subject Sticker Buttons — Minimal Text */}
+      {/* Large Balanced Subject Sticker Buttons */}
       <div className="mt-7 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-        {mergedSubjects.map((subj) => (
-          <button
-            key={subj.id}
-            type="button"
-            onClick={() => onSelectSubject(subj.id)}
-            aria-label={`${subj.name} - ${subj.englishLabel}`}
-            className="glass-card group flex flex-col items-center justify-center rounded-[2rem] px-5 py-6 text-center transition-all duration-200 hover:-translate-y-1.5 hover:shadow-2xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-700"
-          >
-            <div className="flex h-28 w-full items-center justify-center sm:h-32">
-              {subj.stickerImage ? (
-                <img
-                  src={subj.stickerImage}
-                  alt={`${subj.name} - ${subj.englishLabel}`}
-                  referrerPolicy="no-referrer"
-                  className="sticker-shadow max-h-28 max-w-full w-auto object-contain transition-transform duration-200 group-hover:scale-105 sm:max-h-32"
-                />
-              ) : (
-                <span className="font-display text-lg font-extrabold text-[#4f1d4b]">
-                  {subj.name} · {subj.englishLabel}
-                </span>
-              )}
-            </div>
+        {mergedSubjects.map((subj) => {
+          const quizCount = reviewQuizzes.filter(
+            (q) => q.subjectId === subj.id && q.published
+          ).length;
+          const linkCount = reviewLinks.filter((l) => l.subjectId === subj.id).length;
 
-            <span className="mt-3 rounded-full bg-white/75 px-3.5 py-1 text-xs font-extrabold text-[#7d26c9]">
-              {subj.lessons.length} bài · {subj.lessons.length === 1 ? '1 lesson' : `${subj.lessons.length} lessons`} →
-            </span>
-          </button>
-        ))}
+          return (
+            <button
+              key={subj.id}
+              type="button"
+              onClick={() => onSelectSubject(subj.id)}
+              aria-label={`${subj.name} - ${subj.englishLabel}`}
+              className="glass-card group flex cursor-pointer flex-col items-center justify-center rounded-[2rem] px-5 py-6 text-center transition-all duration-200 hover:-translate-y-1.5 hover:shadow-2xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-700"
+            >
+              <div className="flex h-28 w-full items-center justify-center sm:h-32">
+                {subj.stickerImage ? (
+                  <img
+                    src={subj.stickerImage}
+                    alt={`${subj.name} - ${subj.englishLabel}`}
+                    referrerPolicy="no-referrer"
+                    className="sticker-shadow max-h-28 max-w-full w-auto object-contain transition-transform duration-200 group-hover:scale-105 sm:max-h-32"
+                  />
+                ) : (
+                  <span className="font-display text-lg font-extrabold text-[#4f1d4b]">
+                    {subj.name} · {subj.englishLabel}
+                  </span>
+                )}
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
+                <span className="rounded-full bg-white/80 px-3 py-1 text-xs font-extrabold text-[#7d26c9]">
+                  {subj.lessons.length} bài →
+                </span>
+                {quizCount > 0 && (
+                  <span className="rounded-full bg-amber-100/90 px-2.5 py-1 text-[11px] font-extrabold text-amber-900">
+                    ✨ {quizCount} đề ôn tập
+                  </span>
+                )}
+                {linkCount > 0 && (
+                  <span className="rounded-full bg-emerald-100/90 px-2.5 py-1 text-[11px] font-extrabold text-emerald-900">
+                    🔗 {linkCount} link
+                  </span>
+                )}
+              </div>
+            </button>
+          );
+        })}
       </div>
     </div>
   );

@@ -13,6 +13,8 @@ export type SubjectId =
   | 'the-duc'
   | 'hdtn';
 
+export type TeamId = 1 | 2 | 3 | 4 | 5 | 6;
+
 export type LessonAttachmentKind = 'image' | 'pdf' | 'docx' | 'doc';
 
 export interface LessonAttachment {
@@ -84,7 +86,7 @@ export interface LeaderboardEntry {
 export interface StudentRecord {
   id: string;
   name: string;
-  teamId?: 1 | 2 | 3 | 4;
+  teamId?: TeamId;
   bonusStars: number;
 }
 
@@ -105,7 +107,7 @@ export interface WeeklyHonor {
 }
 
 export interface TeamScore {
-  teamId: 1 | 2 | 3 | 4;
+  teamId: TeamId;
   name: string;
   nameEn: string;
   points: number;
@@ -157,5 +159,106 @@ export interface SiteConfig {
   announcement: string;
   announcementEn: string;
   footerCredit: string;
+  hdtnSubmissionTitle?: string;
+  hdtnSubmissionUrl?: string;
+  hdtnSubmissionNote?: string;
+}
+
+// Online Review Quiz System Types
+export type QuizDifficultyLevel = 1 | 2 | 3;
+export type ReviewQuizMode = 'fixed' | 'random';
+export type ReviewBadgeId = 'vang' | 'bac' | 'dong' | 'co-gang';
+
+export interface ReviewQuizQuestion {
+  id: string;
+  prompt: string;
+  promptImage?: string;
+  options: string[];
+  optionImages?: string[];
+  correctIndex: number;
+  level: QuizDifficultyLevel;
+  topic: string;
+  explanation?: string;
+}
+
+export interface ReviewQuizSummary {
+  id: string;
+  subjectId: SubjectId;
+  title: string;
+  topic: string;
+  description: string;
+  mode: ReviewQuizMode;
+  questionCount: number;
+  totalQuestions: number;
+  level1Count: number;
+  level2Count: number;
+  level3Count: number;
+  shuffleQuestions: boolean;
+  shuffleOptions: boolean;
+  published: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ReviewQuizFull extends ReviewQuizSummary {
+  questions: ReviewQuizQuestion[];
+}
+
+export interface SanitizedQuizQuestion {
+  id: string;
+  prompt: string;
+  promptImage?: string;
+  options: string[];
+  optionImages?: string[];
+  level: QuizDifficultyLevel;
+  topic: string;
+}
+
+export interface ReviewQuestionOutcome {
+  questionId: string;
+  isCorrect: boolean;
+}
+
+export interface ReviewQuizAttempt {
+  id: string;
+  quizId: string;
+  quizTitle: string;
+  subjectId: SubjectId;
+  studentName: string;
+  correctCount: number;
+  wrongCount: number;
+  totalCount: number;
+  score: number;
+  percentage: number;
+  durationSeconds: number;
+  badge: ReviewBadgeId;
+  wrongQuestionIds: string[];
+  questionOutcomes: ReviewQuestionOutcome[];
+  submittedAt: string;
+  isWrongReviewMode?: boolean;
+  serverSig?: string;
+}
+
+export interface ReviewLeaderboardEntry {
+  studentName: string;
+  bestScore: number;
+  bestCorrectCount: number;
+  bestTotalCount: number;
+  bestDurationSeconds: number;
+  bestBadge: ReviewBadgeId;
+  latestScore: number;
+  latestCorrectCount: number;
+  latestWrongCount: number;
+  latestSubmittedAt: string;
+  attemptCount: number;
+}
+
+export interface ReviewAssignmentLink {
+  id: string;
+  subjectId: SubjectId;
+  title: string;
+  url: string;
+  note: string;
+  createdAt?: string;
 }
 

@@ -3,6 +3,7 @@ import {
   deleteDoc,
   deleteField,
   doc,
+  getDoc,
   getDocs,
   onSnapshot,
   query,
@@ -22,16 +23,21 @@ import type {
   ActivityMemory,
   CustomGame,
   QuizResult,
+  ReviewAssignmentLink,
+  ReviewQuizAttempt,
+  ReviewQuizSummary,
   SiteConfig,
   StudentAchievement,
   StudentRecord,
   SubjectId,
   SubjectLesson,
+  TeamId,
   TeamScore,
   WeeklyHonor,
   WeeklyTask,
 } from '../types/classroom';
 import { isValidGameTopic } from './gameCatalog';
+import { normalizeSixTeams, sanitizeExternalHttpUrl } from './reviewQuizEngine';
 
 function makeSafeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -68,6 +74,13 @@ export function subscribeSiteConfig(onData: (cfg: SiteConfig) => void): () => vo
         announcement: String(d.announcement ?? DEFAULT_SITE_CONFIG.announcement),
         announcementEn: String(d.announcementEn ?? DEFAULT_SITE_CONFIG.announcementEn),
         footerCredit: String(d.footerCredit || DEFAULT_SITE_CONFIG.footerCredit),
+        hdtnSubmissionTitle: String(
+          d.hdtnSubmissionTitle ?? DEFAULT_SITE_CONFIG.hdtnSubmissionTitle ?? ''
+        ),
+        hdtnSubmissionUrl: sanitizeExternalHttpUrl(String(d.hdtnSubmissionUrl ?? '')),
+        hdtnSubmissionNote: String(
+          d.hdtnSubmissionNote ?? DEFAULT_SITE_CONFIG.hdtnSubmissionNote ?? ''
+        ),
       });
     },
     (err) => {
@@ -89,6 +102,17 @@ export async function saveSiteConfigRemote(config: SiteConfig): Promise<void> {
       announcement: clampStr(config.announcement, 500, ''),
       announcementEn: clampStr(config.announcementEn, 500, ''),
       footerCredit: clampStr(config.footerCredit, 100, DEFAULT_SITE_CONFIG.footerCredit),
+      hdtnSubmissionTitle: clampStr(
+        config.hdtnSubmissionTitle,
+        160,
+        DEFAULT_SITE_CONFIG.hdtnSubmissionTitle ?? ''
+      ),
+      hdtnSubmissionUrl: clampStr(sanitizeExternalHttpUrl(config.hdtnSubmissionUrl), 1000, ''),
+      hdtnSubmissionNote: clampStr(
+        config.hdtnSubmissionNote,
+        400,
+        DEFAULT_SITE_CONFIG.hdtnSubmissionNote ?? ''
+      ),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -102,21 +126,22 @@ export function subscribeTeams(onData: (teams: TeamScore[]) => void): () => void
     query(collection(db, path), where('isPublic', '==', true)),
     (snap) => {
       if (snap.empty) {
-        onData(INITIAL_TEAMS);
+        onData(normalizeSixTeams(INITIAL_TEAMS));
         return;
       }
       const list: TeamScore[] = snap.docs
         .map((d) => {
           const data = d.data();
+          const idNum = Math.min(6, Math.max(1, Number(data.teamId) || 1)) as TeamId;
           return {
-            teamId: Number(data.teamId) as 1 | 2 | 3 | 4,
-            name: String(data.name),
-            nameEn: String(data.nameEn),
-            points: Number(data.points),
+            teamId: idNum,
+            name: String(data.name || `Nhóm ${idNum}`),
+            nameEn: String(data.nameEn || `Group ${idNum}`),
+            points: Number(data.points) || 0,
           };
         })
         .sort((a, b) => a.teamId - b.teamId);
-      onData(list);
+      onData(normalizeSixTeams(list));
     },
     (err) => {
       if (String(err).includes('permission')) {
@@ -128,40 +153,47 @@ export function subscribeTeams(onData: (teams: TeamScore[]) => void): () => void
 
 export async function saveTeamPointsRemote(
   teams: TeamScore[],
-  teamId: 1 | 2 | 3 | 4,
+  teamId: TeamId,
   delta: number
 ): Promise<void> {
   const path = `teams/team-${teamId}`;
   try {
+    const normalized = normalizeSixTeams(teams);
     const existingSnap = await getDocs(
       query(collection(db, 'teams'), where('isPublic', '==', true))
     );
-    if (existingSnap.empty) {
+    const existingIds = new Set<number>(
+      existingSnap.docs.map((d) => Number(d.data().teamId))
+    );
+
+    if (existingSnap.empty || existingIds.size < 6) {
       const batch = writeBatch(db);
-      for (const t of INITIAL_TEAMS) {
-        const currentPoints = teams.find((item) => item.teamId === t.teamId)?.points ?? t.points;
+      for (const t of normalized) {
+        const currentPoints = t.points;
         const nextPoints =
           t.teamId === teamId ? Math.max(0, Math.min(100000, currentPoints + delta)) : currentPoints;
-        batch.set(doc(db, 'teams', `team-${t.teamId}`), {
-          isPublic: true,
-          teamId: t.teamId,
-          name: t.name,
-          nameEn: t.nameEn,
-          points: nextPoints,
-          updatedAt: serverTimestamp(),
-        });
+        if (t.teamId === teamId || !existingIds.has(t.teamId)) {
+          batch.set(doc(db, 'teams', `team-${t.teamId}`), {
+            isPublic: true,
+            teamId: t.teamId,
+            name: clampStr(t.name, 40, `Nhóm ${t.teamId}`),
+            nameEn: clampStr(t.nameEn, 40, `Group ${t.teamId}`),
+            points: nextPoints,
+            updatedAt: serverTimestamp(),
+          });
+        }
       }
       await batch.commit();
       return;
     }
 
-    const target = teams.find((t) => t.teamId === teamId) ?? INITIAL_TEAMS[teamId - 1];
+    const target = normalized.find((t) => t.teamId === teamId) ?? INITIAL_TEAMS[teamId - 1];
     const nextPoints = Math.max(0, Math.min(100000, target.points + delta));
     await setDoc(doc(db, 'teams', `team-${teamId}`), {
       isPublic: true,
       teamId: target.teamId,
-      name: clampStr(target.name, 40, `Tổ ${teamId}`),
-      nameEn: clampStr(target.nameEn, 40, `Team ${teamId}`),
+      name: clampStr(target.name, 40, `Nhóm ${teamId}`),
+      nameEn: clampStr(target.nameEn, 40, `Group ${teamId}`),
       points: nextPoints,
       updatedAt: serverTimestamp(),
     });
@@ -185,10 +217,11 @@ export function subscribeStudents(onData: (students: StudentRecord[]) => void): 
       onData(
         docs.map((d) => {
           const data = d.data();
+          const teamNum = Math.min(6, Math.max(1, Number(data.teamId || 1))) as TeamId;
           return {
             id: d.id,
             name: String(data.name),
-            teamId: Number(data.teamId || 1) as 1 | 2 | 3 | 4,
+            teamId: teamNum,
             bonusStars: Number(data.bonusStars ?? 0),
           };
         })
@@ -205,7 +238,7 @@ export function subscribeStudents(onData: (students: StudentRecord[]) => void): 
 export async function addStudentRemote(
   _current: StudentRecord[],
   name: string,
-  teamId: 1 | 2 | 3 | 4 = 1
+  teamId: TeamId = 1
 ): Promise<void> {
   const id = makeSafeId('student');
   const path = `students/${id}`;
@@ -213,7 +246,7 @@ export async function addStudentRemote(
     await setDoc(doc(db, 'students', id), {
       isPublic: true,
       name: clampStr(name, 100, 'Học sinh 3.17'),
-      teamId,
+      teamId: Math.min(6, Math.max(1, teamId)),
       bonusStars: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -693,9 +726,9 @@ export async function addSubjectLessonRemote(
       titleEn: clampStr(lesson.titleEn, 160, 'New Lesson'),
       summary: clampStr(lesson.summary, 400, lesson.title),
       summaryEn: clampStr(lesson.summaryEn, 400, ''),
-      keyPoints: lesson.keyPoints.slice(0, 10).map((k) => clampStr(k, 300)).filter(Boolean),
+      keyPoints: lesson.keyPoints.slice(0, 15).map((k) => clampStr(k, 300)).filter(Boolean),
       flashcards: lesson.flashcards
-        .slice(0, 12)
+        .slice(0, 40)
         .filter((f) => f.front.trim() && f.back.trim())
         .map((f) => ({
           front: clampStr(f.front, 160),
@@ -712,6 +745,61 @@ export async function addSubjectLessonRemote(
     await setDoc(doc(db, 'subject_lessons', id), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function upsertSubjectLessonRemote(
+  lesson: SubjectLesson & { subjectId: SubjectId }
+): Promise<void> {
+  const safeId = lesson.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || makeSafeId('lesson');
+  const path = `subject_lessons/${safeId}`;
+  try {
+    const cleanAttachments = (lesson.attachments ?? [])
+      .slice(0, 8)
+      .filter((a) => a.name.trim() && a.url.trim())
+      .map((a) => ({
+        id: clampStr(a.id, 64, makeSafeId('att')),
+        name: clampStr(a.name, 200, 'tai-lieu'),
+        kind: a.kind,
+        mimeType: clampStr(a.mimeType, 120, 'application/octet-stream'),
+        sizeLabel: clampStr(a.sizeLabel, 40, ''),
+        url: clampStr(a.url, 250000),
+      }));
+
+    const baseFields: Record<string, unknown> = {
+      subjectId: lesson.subjectId,
+      title: clampStr(lesson.title, 160, 'Bài học lớp 3.17'),
+      titleEn: clampStr(lesson.titleEn, 160, lesson.title),
+      summary: clampStr(lesson.summary, 400, lesson.title),
+      summaryEn: clampStr(lesson.summaryEn, 400, ''),
+      keyPoints: lesson.keyPoints.slice(0, 15).map((k) => clampStr(k, 300)).filter(Boolean),
+      flashcards: lesson.flashcards
+        .slice(0, 40)
+        .filter((f) => f.front.trim() && f.back.trim())
+        .map((f) => ({
+          front: clampStr(f.front, 160),
+          back: clampStr(f.back, 220),
+        })),
+      updatedAt: serverTimestamp(),
+    };
+
+    if (cleanAttachments.length > 0) {
+      baseFields.attachments = cleanAttachments;
+    }
+
+    const ref = doc(db, 'subject_lessons', safeId);
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, baseFields);
+    } else {
+      await setDoc(ref, {
+        isPublic: true,
+        ...baseFields,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 
@@ -885,7 +973,7 @@ export async function addQuizResultRemote(result: QuizResult): Promise<void> {
     await setDoc(doc(db, 'quiz_results', safeId), {
       isPublic: true,
       studentName: clampStr(result.studentName, 100, 'Học sinh'),
-      teamId: Math.min(4, Math.max(1, Math.round(result.teamId))),
+      teamId: Math.min(6, Math.max(1, Math.round(result.teamId))),
       topic: result.topic,
       topicLabel: clampStr(result.topicLabel, 100),
       correctCount: Math.max(0, Math.min(50, result.correctCount)),
@@ -908,6 +996,171 @@ export async function clearQuizResultsRemote(): Promise<void> {
     const batch = writeBatch(db);
     snap.docs.forEach((d) => batch.delete(d.ref));
     await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeReviewQuizzes(
+  onData: (quizzes: ReviewQuizSummary[]) => void
+): () => void {
+  const path = 'review_quizzes';
+  return onSnapshot(
+    query(collection(db, path), where('isPublic', '==', true)),
+    (snap) => {
+      const docs = [...snap.docs].sort(
+        (a, b) => toMillis(b.data().updatedAt) - toMillis(a.data().updatedAt)
+      );
+      onData(
+        docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            subjectId: data.subjectId as SubjectId,
+            title: String(data.title ?? ''),
+            topic: String(data.topic ?? ''),
+            description: String(data.description ?? ''),
+            mode: data.mode === 'random' ? 'random' : 'fixed',
+            questionCount: Number(data.questionCount ?? 1),
+            totalQuestions: Number(data.totalQuestions ?? 1),
+            level1Count: Number(data.level1Count ?? 0),
+            level2Count: Number(data.level2Count ?? 0),
+            level3Count: Number(data.level3Count ?? 0),
+            shuffleQuestions: Boolean(data.shuffleQuestions),
+            shuffleOptions: Boolean(data.shuffleOptions),
+            published: Boolean(data.published),
+            createdAt: toMillis(data.createdAt)
+              ? new Date(toMillis(data.createdAt)).toISOString()
+              : undefined,
+            updatedAt: toMillis(data.updatedAt)
+              ? new Date(toMillis(data.updatedAt)).toISOString()
+              : undefined,
+          };
+        })
+      );
+    },
+    (err) => {
+      if (String(err).includes('permission')) {
+        handleFirestoreError(err, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+export function subscribeReviewAttempts(
+  onData: (attempts: ReviewQuizAttempt[]) => void
+): () => void {
+  const path = 'review_attempts';
+  return onSnapshot(
+    query(collection(db, path), where('isPublic', '==', true)),
+    (snap) => {
+      const docs = [...snap.docs].sort(
+        (a, b) => toMillis(b.data().createdAt) - toMillis(a.data().createdAt)
+      );
+      onData(
+        docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            quizId: String(data.quizId ?? ''),
+            quizTitle: String(data.quizTitle ?? ''),
+            subjectId: data.subjectId as SubjectId,
+            studentName: String(data.studentName ?? ''),
+            correctCount: Number(data.correctCount ?? 0),
+            wrongCount: Number(data.wrongCount ?? 0),
+            totalCount: Number(data.totalCount ?? 1),
+            score: Number(data.score ?? 0),
+            percentage: Number(data.percentage ?? 0),
+            durationSeconds: Number(data.durationSeconds ?? 0),
+            badge: (data.badge as ReviewQuizAttempt['badge']) ?? 'co-gang',
+            wrongQuestionIds: Array.isArray(data.wrongQuestionIds)
+              ? data.wrongQuestionIds.map(String)
+              : [],
+            questionOutcomes: Array.isArray(data.questionOutcomes)
+              ? data.questionOutcomes.map((o: { questionId?: unknown; isCorrect?: unknown }) => ({
+                  questionId: String(o.questionId ?? ''),
+                  isCorrect: Boolean(o.isCorrect),
+                }))
+              : [],
+            submittedAt: String(data.submittedAt ?? ''),
+            serverSig: data.serverSig ? String(data.serverSig) : undefined,
+          };
+        })
+      );
+    },
+    (err) => {
+      if (String(err).includes('permission')) {
+        handleFirestoreError(err, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+export function subscribeReviewLinks(
+  onData: (links: ReviewAssignmentLink[]) => void
+): () => void {
+  const path = 'review_links';
+  return onSnapshot(
+    query(collection(db, path), where('isPublic', '==', true)),
+    (snap) => {
+      const docs = [...snap.docs].sort(
+        (a, b) => toMillis(b.data().createdAt) - toMillis(a.data().createdAt)
+      );
+      onData(
+        docs
+          .map((d) => {
+            const data = d.data();
+            const safeUrl = sanitizeExternalHttpUrl(String(data.url ?? ''));
+            return {
+              id: d.id,
+              subjectId: data.subjectId as SubjectId,
+              title: String(data.title ?? ''),
+              url: safeUrl,
+              note: String(data.note ?? ''),
+              createdAt: toMillis(data.createdAt)
+                ? new Date(toMillis(data.createdAt)).toISOString()
+                : undefined,
+            };
+          })
+          .filter((item) => item.title && item.url)
+      );
+    },
+    (err) => {
+      if (String(err).includes('permission')) {
+        handleFirestoreError(err, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+export async function addReviewLinkRemote(
+  entry: Omit<ReviewAssignmentLink, 'id' | 'createdAt'>
+): Promise<void> {
+  const safeUrl = sanitizeExternalHttpUrl(entry.url);
+  if (!safeUrl) {
+    throw new Error('Đường link không hợp lệ. Vui lòng nhập đường dẫn bắt đầu bằng https:// hoặc http://.');
+  }
+  const id = makeSafeId('rlink');
+  const path = `review_links/${id}`;
+  try {
+    await setDoc(doc(db, 'review_links', id), {
+      isPublic: true,
+      subjectId: entry.subjectId,
+      title: clampStr(entry.title, 160, 'Bài ôn tập trực tuyến'),
+      url: clampStr(safeUrl, 1000),
+      note: clampStr(entry.note, 300, ''),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function removeReviewLinkRemote(linkId: string): Promise<void> {
+  const path = `review_links/${linkId}`;
+  try {
+    await deleteDoc(doc(db, 'review_links', linkId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }

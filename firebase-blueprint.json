@@ -40,6 +40,21 @@
           "maxLength": 100,
           "description": "Footer credit text."
         },
+        "hdtnSubmissionTitle": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Title for the Experiential Learning video/photo submission link card."
+        },
+        "hdtnSubmissionUrl": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "External link where students submit videos and images for Hoạt động trải nghiệm."
+        },
+        "hdtnSubmissionNote": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Instructions for submitting Experiential Learning videos and images."
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
@@ -59,7 +74,7 @@
     },
     "TeamScore": {
       "title": "TeamScore",
-      "description": "Team competition score for Teams 1 to 4 in Class 3.17.",
+      "description": "Team competition score for Groups 1 to 6 in Class 3.17.",
       "type": "object",
       "properties": {
         "isPublic": {
@@ -68,7 +83,7 @@
         },
         "teamId": {
           "type": "integer",
-          "description": "Team number 1 through 4."
+          "description": "Group number 1 through 6."
         },
         "name": {
           "type": "string",
@@ -551,6 +566,148 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ReviewQuiz": {
+      "title": "ReviewQuiz",
+      "description": "Public metadata for an online review quiz (answer keys stored separately in ReviewQuizBank).",
+      "type": "object",
+      "properties": {
+        "isPublic": { "type": "boolean", "description": "Public classroom visibility flag." },
+        "subjectId": {
+          "type": "string",
+          "enum": ["toan", "tieng-viet", "tieng-anh", "cong-nghe", "tin-hoc", "tnxh", "dao-duc", "mi-thuat", "am-nhac", "the-duc", "hdtn"],
+          "description": "Subject identifier."
+        },
+        "title": { "type": "string", "maxLength": 160, "description": "Quiz title." },
+        "topic": { "type": "string", "maxLength": 120, "description": "Quiz topic." },
+        "description": { "type": "string", "maxLength": 400, "description": "Optional quiz description." },
+        "mode": { "type": "string", "enum": ["fixed", "random"], "description": "Fixed order or random question draw." },
+        "questionCount": { "type": "integer", "description": "Number of questions per attempt." },
+        "totalQuestions": { "type": "integer", "description": "Total questions in the bank." },
+        "level1Count": { "type": "integer", "description": "Number of level 1 questions." },
+        "level2Count": { "type": "integer", "description": "Number of level 2 questions." },
+        "level3Count": { "type": "integer", "description": "Number of level 3 questions." },
+        "shuffleQuestions": { "type": "boolean", "description": "Shuffle question order." },
+        "shuffleOptions": { "type": "boolean", "description": "Shuffle option order." },
+        "published": { "type": "boolean", "description": "Whether visible to students." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Update timestamp." }
+      },
+      "required": [
+        "isPublic",
+        "subjectId",
+        "title",
+        "topic",
+        "description",
+        "mode",
+        "questionCount",
+        "totalQuestions",
+        "level1Count",
+        "level2Count",
+        "level3Count",
+        "shuffleQuestions",
+        "shuffleOptions",
+        "published",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReviewQuizBank": {
+      "title": "ReviewQuizBank",
+      "description": "Server-managed question bank with answer keys for an online review quiz.",
+      "type": "object",
+      "properties": {
+        "quizId": { "type": "string", "maxLength": 128, "description": "Associated ReviewQuiz ID." },
+        "questions": { "type": "array", "description": "Up to 200 structured quiz questions with correctIndex and level." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Update timestamp." }
+      },
+      "required": ["quizId", "questions", "updatedAt"]
+    },
+    "ReviewAttempt": {
+      "title": "ReviewAttempt",
+      "description": "Immutable server-graded attempt record for a student online review quiz.",
+      "type": "object",
+      "properties": {
+        "isPublic": { "type": "boolean", "description": "Public leaderboard visibility flag." },
+        "quizId": { "type": "string", "maxLength": 128, "description": "Quiz identifier." },
+        "quizTitle": { "type": "string", "maxLength": 160, "description": "Quiz title snapshot." },
+        "subjectId": {
+          "type": "string",
+          "enum": ["toan", "tieng-viet", "tieng-anh", "cong-nghe", "tin-hoc", "tnxh", "dao-duc", "mi-thuat", "am-nhac", "the-duc", "hdtn"],
+          "description": "Subject identifier."
+        },
+        "studentName": { "type": "string", "maxLength": 100, "description": "Student full name from roster." },
+        "correctCount": { "type": "integer", "description": "Server-graded correct answers." },
+        "wrongCount": { "type": "integer", "description": "Server-graded wrong answers." },
+        "totalCount": { "type": "integer", "description": "Total questions graded." },
+        "score": { "type": "number", "description": "Score on 0-10 scale." },
+        "percentage": { "type": "integer", "description": "Accuracy percentage 0-100." },
+        "durationSeconds": { "type": "integer", "description": "Server-measured duration in seconds." },
+        "badge": { "type": "string", "enum": ["vang", "bac", "dong", "co-gang"], "description": "Earned badge tier." },
+        "wrongQuestionIds": { "type": "array", "description": "IDs of missed questions for mistake review." },
+        "questionOutcomes": { "type": "array", "description": "Per-question correctness outcomes for analytics." },
+        "submittedAt": { "type": "string", "maxLength": 40, "description": "ISO timestamp." },
+        "serverSig": { "type": "string", "maxLength": 128, "description": "Server HMAC integrity signature." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": [
+        "isPublic",
+        "quizId",
+        "quizTitle",
+        "subjectId",
+        "studentName",
+        "correctCount",
+        "wrongCount",
+        "totalCount",
+        "score",
+        "percentage",
+        "durationSeconds",
+        "badge",
+        "wrongQuestionIds",
+        "questionOutcomes",
+        "submittedAt",
+        "serverSig",
+        "createdAt"
+      ]
+    },
+    "ReviewLink": {
+      "title": "ReviewLink",
+      "description": "External review assignment link posted by teacher for students to open and practice.",
+      "type": "object",
+      "properties": {
+        "isPublic": { "type": "boolean", "description": "Public classroom visibility flag." },
+        "subjectId": {
+          "type": "string",
+          "enum": ["toan", "tieng-viet", "tieng-anh", "cong-nghe", "tin-hoc", "tnxh", "dao-duc", "mi-thuat", "am-nhac", "the-duc", "hdtn"],
+          "description": "Subject identifier."
+        },
+        "title": { "type": "string", "maxLength": 160, "description": "Assignment link title." },
+        "url": { "type": "string", "maxLength": 1000, "description": "External HTTP/HTTPS URL for student review." },
+        "note": { "type": "string", "maxLength": 300, "description": "Optional teacher note or deadline." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Update server timestamp." }
+      },
+      "required": ["isPublic", "subjectId", "title", "url", "note", "createdAt", "updatedAt"]
+    },
+    "ReviewQuizMedia": {
+      "title": "ReviewQuizMedia",
+      "description": "Immutable image asset extracted from Word/Excel or uploaded by teacher for quiz prompts and A/B/C/D options.",
+      "type": "object",
+      "properties": {
+        "isPublic": { "type": "boolean", "description": "Public classroom media visibility flag." },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"],
+          "description": "Validated image MIME type."
+        },
+        "dataUrl": {
+          "type": "string",
+          "maxLength": 750000,
+          "description": "Base64-encoded image data URI stored individually to keep quiz bank documents compact."
+        },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation server timestamp." }
+      },
+      "required": ["isPublic", "mimeType", "dataUrl", "createdAt"]
     }
   },
   "firestore": {
@@ -560,7 +717,7 @@
     },
     "/teams/{teamId}": {
       "schema": { "$ref": "#/entities/TeamScore" },
-      "description": "Team scores for Teams 1 to 4."
+      "description": "Group scores for Groups 1 to 6."
     },
     "/students/{studentId}": {
       "schema": { "$ref": "#/entities/StudentRecord" },
@@ -593,6 +750,26 @@
     "/quiz_results/{resultId}": {
       "schema": { "$ref": "#/entities/QuizResult" },
       "description": "Student quiz attempts for leaderboard display."
+    },
+    "/review_quizzes/{quizId}": {
+      "schema": { "$ref": "#/entities/ReviewQuiz" },
+      "description": "Published and draft online review quizzes metadata."
+    },
+    "/review_quiz_banks/{quizId}": {
+      "schema": { "$ref": "#/entities/ReviewQuizBank" },
+      "description": "Server-managed question banks with answer keys."
+    },
+    "/review_attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/ReviewAttempt" },
+      "description": "Immutable server-graded student online review attempts."
+    },
+    "/review_links/{linkId}": {
+      "schema": { "$ref": "#/entities/ReviewLink" },
+      "description": "Teacher-assigned external review links per subject."
+    },
+    "/review_quiz_media/{mediaId}": {
+      "schema": { "$ref": "#/entities/ReviewQuizMedia" },
+      "description": "Immutable image assets for quiz questions and A/B/C/D options."
     }
   }
 }

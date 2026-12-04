@@ -44,6 +44,9 @@ service cloud.firestore {
           'announcement',
           'announcementEn',
           'footerCredit',
+          'hdtnSubmissionTitle',
+          'hdtnSubmissionUrl',
+          'hdtnSubmissionNote',
           'updatedAt'
         ])
         && data.classTitle is string && data.classTitle.size() >= 1 && data.classTitle.size() <= 120
@@ -52,14 +55,17 @@ service cloud.firestore {
         && data.heroHeadlineEn is string && data.heroHeadlineEn.size() >= 1 && data.heroHeadlineEn.size() <= 180
         && data.announcement is string && data.announcement.size() <= 500
         && data.announcementEn is string && data.announcementEn.size() <= 500
-        && data.footerCredit is string && data.footerCredit.size() <= 100;
+        && data.footerCredit is string && data.footerCredit.size() <= 100
+        && (!('hdtnSubmissionTitle' in data) || (data.hdtnSubmissionTitle is string && data.hdtnSubmissionTitle.size() <= 160))
+        && (!('hdtnSubmissionUrl' in data) || (data.hdtnSubmissionUrl is string && data.hdtnSubmissionUrl.size() <= 1000))
+        && (!('hdtnSubmissionNote' in data) || (data.hdtnSubmissionNote is string && data.hdtnSubmissionNote.size() <= 400));
     }
 
     function isValidTeamScore(data) {
       return data.keys().hasAll(['isPublic', 'teamId', 'name', 'nameEn', 'points', 'updatedAt'])
         && data.keys().hasOnly(['isPublic', 'teamId', 'name', 'nameEn', 'points', 'updatedAt'])
         && data.isPublic == true
-        && data.teamId is int && data.teamId >= 1 && data.teamId <= 4
+        && data.teamId is int && data.teamId >= 1 && data.teamId <= 6
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 40
         && data.nameEn is string && data.nameEn.size() >= 1 && data.nameEn.size() <= 40
         && data.points is int && data.points >= 0 && data.points <= 100000;
@@ -70,7 +76,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['isPublic', 'name', 'teamId', 'bonusStars', 'createdAt', 'updatedAt'])
         && data.isPublic == true
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
-        && data.teamId is int && data.teamId >= 1 && data.teamId <= 4
+        && data.teamId is int && data.teamId >= 1 && data.teamId <= 6
         && data.bonusStars is int && data.bonusStars >= 0 && data.bonusStars <= 10000;
     }
 
@@ -163,9 +169,9 @@ service cloud.firestore {
         && data.titleEn is string && data.titleEn.size() <= 160
         && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400
         && data.summaryEn is string && data.summaryEn.size() <= 400
-        && data.keyPoints is list && data.keyPoints.size() <= 10
+        && data.keyPoints is list && data.keyPoints.size() <= 15
         && (data.keyPoints.size() == 0 || data.keyPoints[0] is string)
-        && data.flashcards is list && data.flashcards.size() <= 12
+        && data.flashcards is list && data.flashcards.size() <= 40
         && (data.flashcards.size() == 0 || data.flashcards[0] is map)
         && (!('attachments' in data) || (
           data.attachments is list
@@ -239,7 +245,7 @@ service cloud.firestore {
         ])
         && data.isPublic == true
         && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100
-        && data.teamId is int && data.teamId >= 1 && data.teamId <= 4
+        && data.teamId is int && data.teamId >= 1 && data.teamId <= 6
         && data.topic in ['mul-6-9', 'div-6-9', 'add-sub-1000', 'mixed']
         && data.topicLabel is string && data.topicLabel.size() >= 1 && data.topicLabel.size() <= 100
         && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 50
@@ -321,6 +327,9 @@ service cloud.firestore {
           'announcement',
           'announcementEn',
           'footerCredit',
+          'hdtnSubmissionTitle',
+          'hdtnSubmissionUrl',
+          'hdtnSubmissionNote',
           'updatedAt'
         ])
         && incoming().updatedAt == request.time;
@@ -521,6 +530,233 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(honorId) && isTeacher();
+    }
+
+    function isValidReviewQuiz(data) {
+      return data.keys().hasAll([
+          'isPublic',
+          'subjectId',
+          'title',
+          'topic',
+          'description',
+          'mode',
+          'questionCount',
+          'totalQuestions',
+          'level1Count',
+          'level2Count',
+          'level3Count',
+          'shuffleQuestions',
+          'shuffleOptions',
+          'published',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'isPublic',
+          'subjectId',
+          'title',
+          'topic',
+          'description',
+          'mode',
+          'questionCount',
+          'totalQuestions',
+          'level1Count',
+          'level2Count',
+          'level3Count',
+          'shuffleQuestions',
+          'shuffleOptions',
+          'published',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.isPublic == true
+        && isValidSubjectId(data.subjectId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.topic is string && data.topic.size() <= 120
+        && data.description is string && data.description.size() <= 400
+        && data.mode in ['fixed', 'random']
+        && data.questionCount is int && data.questionCount >= 1 && data.questionCount <= 100
+        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 200
+        && data.level1Count is int && data.level1Count >= 0 && data.level1Count <= 200
+        && data.level2Count is int && data.level2Count >= 0 && data.level2Count <= 200
+        && data.level3Count is int && data.level3Count >= 0 && data.level3Count <= 200
+        && data.shuffleQuestions is bool
+        && data.shuffleOptions is bool
+        && data.published is bool;
+    }
+
+    function isValidReviewQuizBank(data) {
+      return data.keys().hasAll(['quizId', 'questions', 'updatedAt'])
+        && data.keys().hasOnly(['quizId', 'questions', 'updatedAt'])
+        && isValidId(data.quizId)
+        && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 200
+        && data.questions[0] is map;
+    }
+
+    function isValidReviewAttempt(data) {
+      return data.keys().hasAll([
+          'isPublic',
+          'quizId',
+          'quizTitle',
+          'subjectId',
+          'studentName',
+          'correctCount',
+          'wrongCount',
+          'totalCount',
+          'score',
+          'percentage',
+          'durationSeconds',
+          'badge',
+          'wrongQuestionIds',
+          'questionOutcomes',
+          'submittedAt',
+          'serverSig',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'isPublic',
+          'quizId',
+          'quizTitle',
+          'subjectId',
+          'studentName',
+          'correctCount',
+          'wrongCount',
+          'totalCount',
+          'score',
+          'percentage',
+          'durationSeconds',
+          'badge',
+          'wrongQuestionIds',
+          'questionOutcomes',
+          'submittedAt',
+          'serverSig',
+          'createdAt'
+        ])
+        && data.isPublic == true
+        && isValidId(data.quizId)
+        && data.quizTitle is string && data.quizTitle.size() >= 1 && data.quizTitle.size() <= 160
+        && isValidSubjectId(data.subjectId)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 200
+        && data.wrongCount is int && data.wrongCount >= 0 && data.wrongCount <= 200
+        && data.totalCount is int && data.totalCount >= 1 && data.totalCount <= 200
+        && (data.score is int || data.score is float) && data.score >= 0 && data.score <= 10
+        && data.percentage is int && data.percentage >= 0 && data.percentage <= 100
+        && data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 14400
+        && data.badge in ['vang', 'bac', 'dong', 'co-gang']
+        && data.wrongQuestionIds is list && data.wrongQuestionIds.size() <= 200
+        && (data.wrongQuestionIds.size() == 0 || data.wrongQuestionIds[0] is string)
+        && data.questionOutcomes is list && data.questionOutcomes.size() <= 200
+        && (data.questionOutcomes.size() == 0 || data.questionOutcomes[0] is map)
+        && data.submittedAt is string && data.submittedAt.size() >= 1 && data.submittedAt.size() <= 40
+        && data.serverSig is string && data.serverSig.size() == 64;
+    }
+
+    match /review_quizzes/{quizId} {
+      allow get: if isValidId(quizId);
+      allow list: if resource.data.isPublic == true;
+      allow create: if isValidId(quizId)
+        && isTeacher()
+        && isValidReviewQuiz(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(quizId)
+        && isTeacher()
+        && isValidReviewQuiz(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'subjectId',
+          'title',
+          'topic',
+          'description',
+          'mode',
+          'questionCount',
+          'totalQuestions',
+          'level1Count',
+          'level2Count',
+          'level3Count',
+          'shuffleQuestions',
+          'shuffleOptions',
+          'published',
+          'updatedAt'
+        ])
+        && incoming().isPublic == existing().isPublic
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(quizId) && isTeacher();
+    }
+
+    match /review_quiz_banks/{quizId} {
+      allow get: if isValidId(quizId);
+      allow list: if false;
+      allow create: if isValidId(quizId)
+        && isTeacher()
+        && isValidReviewQuizBank(incoming())
+        && incoming().quizId == quizId
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(quizId)
+        && isTeacher()
+        && isValidReviewQuizBank(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['questions', 'updatedAt'])
+        && incoming().quizId == existing().quizId
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(quizId) && isTeacher();
+    }
+
+    match /review_attempts/{attemptId} {
+      allow get: if isValidId(attemptId);
+      allow list: if resource.data.isPublic == true;
+      allow create: if isValidId(attemptId)
+        && isValidReviewAttempt(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    function isValidReviewLink(data) {
+      return data.keys().hasAll(['isPublic', 'subjectId', 'title', 'url', 'note', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['isPublic', 'subjectId', 'title', 'url', 'note', 'createdAt', 'updatedAt'])
+        && data.isPublic == true
+        && isValidSubjectId(data.subjectId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.url is string && data.url.size() >= 1 && data.url.size() <= 1000
+        && data.note is string && data.note.size() <= 300;
+    }
+
+    match /review_links/{linkId} {
+      allow get: if isValidId(linkId);
+      allow list: if resource.data.isPublic == true;
+      allow create: if isValidId(linkId)
+        && isTeacher()
+        && isValidReviewLink(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(linkId)
+        && isTeacher()
+        && isValidReviewLink(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['subjectId', 'title', 'url', 'note', 'updatedAt'])
+        && incoming().isPublic == existing().isPublic
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(linkId) && isTeacher();
+    }
+
+    function isValidReviewQuizMedia(data) {
+      return data.keys().hasAll(['isPublic', 'mimeType', 'dataUrl', 'createdAt'])
+        && data.keys().hasOnly(['isPublic', 'mimeType', 'dataUrl', 'createdAt'])
+        && data.isPublic == true
+        && data.mimeType in ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp']
+        && data.dataUrl is string && data.dataUrl.size() >= 20 && data.dataUrl.size() <= 750000;
+    }
+
+    match /review_quiz_media/{mediaId} {
+      allow get: if isValidId(mediaId);
+      allow list: if false;
+      allow create: if isValidId(mediaId)
+        && isTeacher()
+        && isValidReviewQuizMedia(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(mediaId) && isTeacher();
     }
   }
 }

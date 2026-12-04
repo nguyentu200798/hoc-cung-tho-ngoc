@@ -3,6 +3,7 @@ import {
   BookOpen,
   Camera,
   CheckCircle2,
+  ExternalLink,
   Eye,
   EyeOff,
   FileArchive,
@@ -35,12 +36,16 @@ import type {
   GameTopic,
   LessonAttachment,
   QuizResult,
+  ReviewAssignmentLink,
+  ReviewQuizAttempt,
+  ReviewQuizSummary,
   RouteTab,
   SiteConfig,
   StudentAchievement,
   StudentRecord,
   SubjectId,
   SubjectLesson,
+  TeamId,
   TeamScore,
   WeeklyHonor,
   WeeklyTask,
@@ -58,9 +63,15 @@ import {
   getAttachmentKindLabel,
   uploadLessonAttachmentFile,
 } from '../utils/lessonAttachments';
+import {
+  normalizeSixTeams,
+  sanitizeExternalHttpUrl,
+} from '../utils/reviewQuizEngine';
 import { parseStudentRosterText } from '../utils/rosterParser';
+import { mergeSubjectLessons } from './StudyView';
+import { TeacherQuizManager } from './TeacherQuizManager';
 
-type TeacherTab = 'activities' | 'subjects' | 'games' | 'page';
+type TeacherTab = 'activities' | 'subjects' | 'review' | 'games' | 'page';
 
 interface TeacherViewProps {
   authReady: boolean;
@@ -79,7 +90,10 @@ interface TeacherViewProps {
   activities: ActivityMemory[];
   customLessons: SubjectLesson[];
   games: CustomGame[];
-  onAdjustTeamPoints: (teamId: 1 | 2 | 3 | 4, delta: number) => Promise<void> | void;
+  reviewQuizzes: ReviewQuizSummary[];
+  reviewAttempts: ReviewQuizAttempt[];
+  reviewLinks: ReviewAssignmentLink[];
+  onAdjustTeamPoints: (teamId: TeamId, delta: number) => Promise<void> | void;
   onAddStudent: (name: string) => Promise<void> | void;
   onAddStudentsBatch: (names: string[]) => Promise<number>;
   onRemoveStudent: (id: string) => Promise<void> | void;
@@ -102,7 +116,12 @@ interface TeacherViewProps {
   onAddSubjectLesson: (
     lesson: Omit<SubjectLesson, 'id' | 'isCustom'> & { subjectId: SubjectId }
   ) => Promise<void>;
+  onUpsertSubjectLesson: (
+    lesson: SubjectLesson & { subjectId: SubjectId }
+  ) => Promise<void>;
   onRemoveSubjectLesson: (id: string) => Promise<void>;
+  onAddReviewLink: (entry: Omit<ReviewAssignmentLink, 'id' | 'createdAt'>) => Promise<void>;
+  onRemoveReviewLink: (linkId: string) => Promise<void>;
   onAddGame: (game: CustomGame) => Promise<void> | void;
   onUpdateGame: (game: CustomGame) => Promise<void> | void;
   onRemoveGame: (id: string) => Promise<void> | void;
@@ -127,6 +146,9 @@ export function TeacherView({
   activities,
   customLessons,
   games,
+  reviewQuizzes,
+  reviewAttempts,
+  reviewLinks,
   onAdjustTeamPoints,
   onAddStudent,
   onAddStudentsBatch,
@@ -143,7 +165,10 @@ export function TeacherView({
   onAddActivity,
   onRemoveActivity,
   onAddSubjectLesson,
+  onUpsertSubjectLesson,
   onRemoveSubjectLesson,
+  onAddReviewLink,
+  onRemoveReviewLink,
   onAddGame,
   onUpdateGame,
   onRemoveGame,
@@ -223,6 +248,20 @@ export function TeacherView({
   const [editError, setEditError] = useState('');
   const [isSavingEditGame, setIsSavingEditGame] = useState(false);
 
+  // Lesson question add/delete states (for any lesson in any subject)
+  const [questionSubjectId, setQuestionSubjectId] = useState<SubjectId>('toan');
+  const [questionDraftByLesson, setQuestionDraftByLesson] = useState<
+    Record<string, { front: string; back: string }>
+  >({});
+  const [savingQuestionLessonId, setSavingQuestionLessonId] = useState<string | null>(null);
+
+  // Quick external review link assignment states inside Subjects tab
+  const [quickLinkSubjectId, setQuickLinkSubjectId] = useState<SubjectId>('toan');
+  const [quickLinkTitle, setQuickLinkTitle] = useState('');
+  const [quickLinkUrl, setQuickLinkUrl] = useState('');
+  const [quickLinkNote, setQuickLinkNote] = useState('');
+  const [isSavingQuickLink, setIsSavingQuickLink] = useState(false);
+
   // Page management states
   const [cfgDraft, setCfgDraft] = useState<SiteConfig>(siteConfig);
   const [isSavingConfig, setIsSavingConfig] = useState(false);
@@ -230,6 +269,18 @@ export function TeacherView({
   useEffect(() => {
     setCfgDraft(siteConfig);
   }, [siteConfig]);
+
+  const sixTeams = useMemo(() => normalizeSixTeams(teams), [teams]);
+
+  const lessonsForQuestionEditor = useMemo(() => {
+    const subj = SUBJECTS_DATA.find((s) => s.id === questionSubjectId);
+    const builtIn = subj?.lessons ?? [];
+    const remoteForSubj = customLessons.filter((l) => l.subjectId === questionSubjectId);
+    return mergeSubjectLessons(builtIn, remoteForSubj).map((lesson) => ({
+      ...lesson,
+      subjectId: questionSubjectId,
+    }));
+  }, [questionSubjectId, customLessons]);
 
   const parsedBulkNames = useMemo(
     () =>
@@ -853,13 +904,119 @@ export function TeacherView({
     }
   };
 
-  // Page Config Handler
+  // Lesson Question Add / Delete Handlers
+  const handleAddQuestionToLesson = async (
+    lesson: SubjectLesson & { subjectId: SubjectId }
+  ) => {
+    const draft = questionDraftByLesson[lesson.id] ?? { front: '', back: '' };
+    const front = draft.front.trim();
+    const back = draft.back.trim();
+    if (!front || !back) {
+      setActionError('Vui lòng nhập đầy đủ Câu hỏi và Đáp án trước khi thêm.');
+      return;
+    }
+    if (lesson.flashcards.length >= 40) {
+      setActionError('Mỗi bài học tối đa 40 câu hỏi ôn tập.');
+      return;
+    }
+    setSavingQuestionLessonId(lesson.id);
+    setActionError('');
+    try {
+      await onUpsertSubjectLesson({
+        ...lesson,
+        subjectId: lesson.subjectId,
+        flashcards: [...lesson.flashcards, { front, back }],
+      });
+      setQuestionDraftByLesson((prev) => ({
+        ...prev,
+        [lesson.id]: { front: '', back: '' },
+      }));
+      showToast(`Đã thêm câu hỏi mới vào bài "${lesson.title}"!`);
+    } catch {
+      setActionError('Không thể thêm câu hỏi vào bài học. Vui lòng thử lại.');
+    } finally {
+      setSavingQuestionLessonId(null);
+    }
+  };
+
+  const handleDeleteQuestionFromLesson = async (
+    lesson: SubjectLesson & { subjectId: SubjectId },
+    cardIndex: number
+  ) => {
+    setSavingQuestionLessonId(lesson.id);
+    setActionError('');
+    try {
+      const nextFlashcards = lesson.flashcards.filter((_, idx) => idx !== cardIndex);
+      await onUpsertSubjectLesson({
+        ...lesson,
+        subjectId: lesson.subjectId,
+        flashcards: nextFlashcards,
+      });
+      showToast(`Đã xóa câu hỏi khỏi bài "${lesson.title}"!`);
+    } catch {
+      setActionError('Không thể xóa câu hỏi khỏi bài học. Vui lòng thử lại.');
+    } finally {
+      setSavingQuestionLessonId(null);
+    }
+  };
+
+  const handleAddQuickReviewLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = quickLinkTitle.trim();
+    const safeUrl = sanitizeExternalHttpUrl(quickLinkUrl);
+    if (!title) {
+      setActionError('Vui lòng nhập tiêu đề bài ôn tập qua đường link.');
+      return;
+    }
+    if (!safeUrl) {
+      setActionError('Đường link không hợp lệ. Vui lòng nhập link bắt đầu bằng https:// hoặc http://.');
+      return;
+    }
+    setIsSavingQuickLink(true);
+    setActionError('');
+    try {
+      await onAddReviewLink({
+        subjectId: quickLinkSubjectId,
+        title,
+        url: safeUrl,
+        note: quickLinkNote.trim(),
+      });
+      setQuickLinkTitle('');
+      setQuickLinkUrl('');
+      setQuickLinkNote('');
+      showToast('Đã giao bài ôn tập bằng đường link thành công!');
+    } catch {
+      setActionError('Không thể lưu đường link ôn tập. Vui lòng thử lại.');
+    } finally {
+      setIsSavingQuickLink(false);
+    }
+  };
+
+  // Page Config & HDTN Link Handler
   const handleSavePage = async (e: React.FormEvent) => {
     e.preventDefault();
+    const rawHdtnUrl = (cfgDraft.hdtnSubmissionUrl ?? '').trim();
+    let normalizedHdtnUrl = '';
+    if (rawHdtnUrl) {
+      const safe = sanitizeExternalHttpUrl(rawHdtnUrl);
+      if (!safe) {
+        setActionError(
+          'Đường link nộp bài Hoạt động trải nghiệm không hợp lệ (chỉ chấp nhận https:// hoặc http://).'
+        );
+        return;
+      }
+      normalizedHdtnUrl = safe;
+    }
     setIsSavingConfig(true);
+    setActionError('');
     try {
-      await onSaveSiteConfig(cfgDraft);
-      showToast('Đã lưu cấu hình & lời chào trang web!');
+      const nextCfg: SiteConfig = {
+        ...cfgDraft,
+        hdtnSubmissionUrl: normalizedHdtnUrl,
+      };
+      await onSaveSiteConfig(nextCfg);
+      setCfgDraft(nextCfg);
+      showToast('Đã lưu cấu hình & đường link trang web!');
     } catch {
       setActionError('Không thể lưu cấu hình trang.');
     } finally {
@@ -919,20 +1076,26 @@ export function TeacherView({
       <div
         role="tablist"
         aria-label="Chức năng quản lý giáo viên / Teacher Management Sections"
-        className="mt-6 grid grid-cols-2 gap-2.5 md:grid-cols-4"
+        className="mt-6 grid grid-cols-2 gap-2.5 md:grid-cols-5"
       >
         {[
           {
             id: 'activities' as TeacherTab,
             icon: Users,
-            vi: 'Lớp, Thành tích & Tuần',
-            en: 'Roster, Awards & Activities',
+            vi: 'Lớp, 6 Nhóm & Tuần',
+            en: 'Roster, 6 Groups & Awards',
           },
           {
             id: 'subjects' as TeacherTab,
             icon: BookOpen,
-            vi: 'Môn học & Bài học',
-            en: 'Subjects & Lessons',
+            vi: 'Môn học & Câu hỏi',
+            en: 'Subjects, Q&A & Links',
+          },
+          {
+            id: 'review' as TeacherTab,
+            icon: FileText,
+            vi: 'Ôn tập trực tuyến',
+            en: 'Online Quiz Manager',
           },
           {
             id: 'games' as TeacherTab,
@@ -1513,37 +1676,69 @@ export function TeacherView({
             )}
           </section>
 
-          {/* 5. Team Score Management & Daily Tasks */}
+          {/* 5. 6-Group Score Management & Daily Tasks */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <section className="glass-panel rounded-[1.75rem] p-6">
-              <h2 className="font-display text-xl font-extrabold text-[#4f1d4b]">
-                ⭐ Điều chỉnh điểm thi đua tổ / nhóm · Team Points
-              </h2>
-              <div className="mt-4 grid grid-cols-2 gap-3">
-                {teams.map((t) => (
-                  <div key={t.teamId} className="glass-card rounded-2xl p-4 text-center">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-display text-xl font-extrabold text-[#4f1d4b]">
+                  ⭐ Tính điểm thi đua 6 nhóm · 6-Group Points
+                </h2>
+                <span className="rounded-full bg-purple-100 px-3 py-1 text-xs font-extrabold text-[#7d26c9]">
+                  6 Nhóm (Nhóm 1 – Nhóm 6)
+                </span>
+              </div>
+              <p className="mt-1 text-xs font-semibold text-[#6b4869]">
+                Cộng hoặc trừ điểm nhanh cho từng nhóm; bảng thi đua 6 nhóm ở Hoạt động lớp sẽ tự động cập nhật theo thời gian thực.
+              </p>
+              <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {sixTeams.map((t) => (
+                  <div key={t.teamId} className="glass-card rounded-2xl p-3.5 text-center">
                     <p className="text-xs font-extrabold text-[#4f1d4b]">
                       {t.name} · {t.nameEn}
                     </p>
-                    <p className="font-display my-1 text-2xl font-extrabold text-[#4f1d4b] tabular-nums">
+                    <p className="font-display my-1.5 text-2xl font-extrabold text-[#4f1d4b] tabular-nums">
                       {t.points} điểm
                     </p>
-                    <div className="mt-2 flex items-center justify-center gap-2">
+                    <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
                       <button
                         type="button"
                         aria-label={`Trừ 5 điểm ${t.name}`}
                         onClick={() => void onAdjustTeamPoints(t.teamId, -5)}
-                        className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-[#4f1d4b] shadow-xs hover:bg-rose-50"
+                        className="flex h-7 items-center justify-center rounded-full bg-white px-2 text-[11px] font-extrabold text-rose-700 shadow-xs hover:bg-rose-50"
                       >
-                        <Minus className="h-3.5 w-3.5" />
+                        -5
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Trừ 1 điểm ${t.name}`}
+                        onClick={() => void onAdjustTeamPoints(t.teamId, -1)}
+                        className="flex h-7 w-7 items-center justify-center rounded-full bg-white text-[#4f1d4b] shadow-xs hover:bg-rose-50"
+                      >
+                        <Minus className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Cộng 1 điểm ${t.name}`}
+                        onClick={() => void onAdjustTeamPoints(t.teamId, 1)}
+                        className="flex h-7 w-7 items-center justify-center rounded-full bg-purple-100 text-[#4f1d4b] shadow-xs hover:bg-purple-200"
+                      >
+                        <Plus className="h-3 w-3" />
                       </button>
                       <button
                         type="button"
                         aria-label={`Cộng 5 điểm ${t.name}`}
                         onClick={() => void onAdjustTeamPoints(t.teamId, 5)}
-                        className="btn-violet flex h-8 items-center gap-1 rounded-full px-3 text-xs font-extrabold"
+                        className="btn-violet flex h-7 items-center gap-0.5 rounded-full px-2.5 text-[11px] font-extrabold"
                       >
-                        <Plus className="h-3 w-3" />5
+                        +5
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Cộng 10 điểm ${t.name}`}
+                        onClick={() => void onAdjustTeamPoints(t.teamId, 10)}
+                        className="flex h-7 items-center justify-center rounded-full bg-amber-100 px-2 text-[11px] font-extrabold text-amber-900 shadow-xs hover:bg-amber-200"
+                      >
+                        +10
                       </button>
                     </div>
                   </div>
@@ -1917,10 +2112,339 @@ export function TeacherView({
               </ul>
             )}
           </section>
+
+          {/* Lesson Question Editor: Add or Delete Questions in Any Lesson of Any Subject */}
+          <section className="glass-panel rounded-[1.75rem] p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-xl font-extrabold text-[#4f1d4b]">
+                  ❓ Thêm / Xóa câu hỏi bài học trong các môn học
+                </h2>
+                <p className="mt-0.5 text-xs font-semibold text-[#6b4869]">
+                  Chọn môn học để thêm mới hoặc xóa từng câu hỏi ôn tập (thẻ ghi nhớ) trong mỗi bài học — học sinh thấy cập nhật ngay lập tức.
+                </p>
+              </div>
+              <select
+                aria-label="Chọn môn học để chỉnh sửa câu hỏi bài học"
+                value={questionSubjectId}
+                onChange={(e) => setQuestionSubjectId(e.target.value as SubjectId)}
+                className="rounded-xl border border-purple-200 bg-white px-3.5 py-2 text-sm font-extrabold text-[#4f1d4b]"
+              >
+                {SUBJECTS_DATA.map((subj) => (
+                  <option key={subj.id} value={subj.id}>
+                    {subj.name} ({subj.englishLabel})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              {lessonsForQuestionEditor.map((lesson) => {
+                const draft = questionDraftByLesson[lesson.id] ?? { front: '', back: '' };
+                const isSavingThis = savingQuestionLessonId === lesson.id;
+                return (
+                  <div
+                    key={lesson.id}
+                    className="rounded-2xl border border-purple-100 bg-white/85 p-4 shadow-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-extrabold text-[#4f1d4b]">
+                          {lesson.title}
+                        </h3>
+                        <p className="text-[11px] font-semibold text-[#7d4e78]">
+                          {lesson.flashcards.length} câu hỏi hiện có
+                        </p>
+                      </div>
+                    </div>
+
+                    {lesson.flashcards.length > 0 ? (
+                      <ul className="mt-3 space-y-2">
+                        {lesson.flashcards.map((card, cardIdx) => (
+                          <li
+                            key={`${lesson.id}-q-${cardIdx}`}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-purple-100 bg-purple-50/45 px-3.5 py-2 text-xs font-bold text-[#4f1d4b]"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <span className="font-extrabold text-[#7d26c9]">
+                                Câu {cardIdx + 1}:
+                              </span>{' '}
+                              <span>{card.front}</span>
+                              <span className="mx-1.5 text-purple-300">|</span>
+                              <span className="text-emerald-800">Đáp án: {card.back}</span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={isSavingThis}
+                              onClick={() =>
+                                void handleDeleteQuestionFromLesson(lesson, cardIdx)
+                              }
+                              aria-label={`Xóa câu hỏi ${cardIdx + 1} của bài ${lesson.title}`}
+                              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-rose-50 px-2.5 py-1 text-[11px] font-extrabold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              <span>Xóa câu hỏi</span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="mt-2 rounded-xl bg-purple-50/50 px-3 py-2 text-xs font-semibold text-[#6b4869]">
+                        Bài học này chưa có câu hỏi nào. Cô Tú thêm câu hỏi ở bên dưới nhé!
+                      </p>
+                    )}
+
+                    <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                      <input
+                        type="text"
+                        value={draft.front}
+                        onChange={(e) =>
+                          setQuestionDraftByLesson((prev) => ({
+                            ...prev,
+                            [lesson.id]: { ...draft, front: e.target.value },
+                          }))
+                        }
+                        placeholder="Nhập câu hỏi bài học..."
+                        aria-label={`Câu hỏi mới cho bài ${lesson.title}`}
+                        className="rounded-xl border border-purple-200 bg-white px-3 py-2 text-xs font-semibold text-[#4f1d4b]"
+                      />
+                      <input
+                        type="text"
+                        value={draft.back}
+                        onChange={(e) =>
+                          setQuestionDraftByLesson((prev) => ({
+                            ...prev,
+                            [lesson.id]: { ...draft, back: e.target.value },
+                          }))
+                        }
+                        placeholder="Nhập đáp án / gợi ý..."
+                        aria-label={`Đáp án mới cho bài ${lesson.title}`}
+                        className="rounded-xl border border-purple-200 bg-white px-3 py-2 text-xs font-semibold text-[#4f1d4b]"
+                      />
+                      <button
+                        type="button"
+                        disabled={isSavingThis}
+                        onClick={() => void handleAddQuestionToLesson(lesson)}
+                        className="btn-violet inline-flex cursor-pointer items-center justify-center gap-1 rounded-xl px-4 py-2 text-xs font-extrabold whitespace-nowrap disabled:opacity-50"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>{isSavingThis ? 'Đang lưu...' : 'Thêm câu hỏi'}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* External Review Link Assignment Card */}
+          <section className="glass-panel rounded-[1.75rem] p-6">
+            <h2 className="flex items-center gap-2 font-display text-xl font-extrabold text-[#4f1d4b]">
+              <Link2 className="h-5 w-5 text-[#7d26c9]" />
+              <span>Giao bài ôn tập bằng đường link (chuyển sang link khác)</span>
+            </h2>
+            <p className="mt-0.5 text-xs font-semibold text-[#6b4869]">
+              Chèn link Azota, Quizizz, Kahoot, Google Forms, Padlet... để học sinh bấm vào chuyển thẳng sang tham gia ôn tập.
+            </p>
+
+            <form
+              onSubmit={handleAddQuickReviewLink}
+              className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2"
+            >
+              <div>
+                <label className="block text-xs font-extrabold text-[#4f1d4b]">
+                  Môn học / Subject
+                </label>
+                <select
+                  value={quickLinkSubjectId}
+                  onChange={(e) => setQuickLinkSubjectId(e.target.value as SubjectId)}
+                  className="mt-1 w-full rounded-xl border border-purple-200 bg-white px-3.5 py-2 text-sm font-bold text-[#4f1d4b]"
+                >
+                  {SUBJECTS_DATA.map((subj) => (
+                    <option key={subj.id} value={subj.id}>
+                      {subj.name} ({subj.englishLabel})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-extrabold text-[#4f1d4b]">
+                  Tiêu đề bài giao *
+                </label>
+                <input
+                  type="text"
+                  value={quickLinkTitle}
+                  onChange={(e) => setQuickLinkTitle(e.target.value)}
+                  placeholder="Ví dụ: Đề ôn tập Toán tuần 12 trên Azota"
+                  className="mt-1 w-full rounded-xl border border-purple-200 bg-white px-3.5 py-2 text-sm font-bold text-[#4f1d4b]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-extrabold text-[#4f1d4b]">
+                  Đường link ôn tập (https://...) *
+                </label>
+                <input
+                  type="url"
+                  value={quickLinkUrl}
+                  onChange={(e) => setQuickLinkUrl(e.target.value)}
+                  placeholder="https://azota.vn/... hoặc https://quizizz.com/..."
+                  className="mt-1 w-full rounded-xl border border-purple-200 bg-white px-3.5 py-2 text-sm font-semibold text-[#4f1d4b]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-extrabold text-[#4f1d4b]">
+                  Hướng dẫn cho học sinh (tùy chọn)
+                </label>
+                <input
+                  type="text"
+                  value={quickLinkNote}
+                  onChange={(e) => setQuickLinkNote(e.target.value)}
+                  placeholder="Ví dụ: Nhập đúng họ tên lớp 3.17 trước khi làm bài"
+                  className="mt-1 w-full rounded-xl border border-purple-200 bg-white px-3.5 py-2 text-sm font-semibold text-[#4f1d4b]"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <button
+                  type="submit"
+                  disabled={isSavingQuickLink}
+                  className="btn-violet cursor-pointer rounded-xl px-6 py-2.5 text-xs font-extrabold disabled:opacity-60"
+                >
+                  {isSavingQuickLink ? 'Đang lưu đường link...' : 'Giao bài qua đường link'}
+                </button>
+              </div>
+            </form>
+
+            {reviewLinks.length > 0 && (
+              <ul className="mt-4 space-y-2">
+                {reviewLinks.map((lnk) => {
+                  const subjName =
+                    SUBJECTS_DATA.find((s) => s.id === lnk.subjectId)?.name ?? lnk.subjectId;
+                  const safeHref = sanitizeExternalHttpUrl(lnk.url);
+                  return (
+                    <li
+                      key={lnk.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white/85 px-4 py-2.5 text-xs font-bold text-[#4f1d4b]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-full bg-purple-100 px-2.5 py-0.5 text-[11px] font-extrabold text-[#7d26c9]">
+                            {subjName}
+                          </span>
+                          <span className="text-sm font-extrabold">{lnk.title}</span>
+                        </div>
+                        {safeHref && (
+                          <a
+                            href={safeHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-bold text-sky-700 hover:underline"
+                          >
+                            <span className="truncate">{safeHref}</span>
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                          </a>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void onRemoveReviewLink(lnk.id)}
+                        aria-label={`Xóa đường link ${lnk.title}`}
+                        className="rounded-full bg-rose-50 p-1.5 text-rose-700 hover:bg-rose-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+
+          {/* HDTN Video & Image Submission Link Card */}
+          <section className="glass-panel rounded-[1.75rem] p-6">
+            <h2 className="flex items-center gap-2 font-display text-xl font-extrabold text-[#4f1d4b]">
+              <Upload className="h-5 w-5 text-emerald-600" />
+              <span>🌿 Đường link nộp Video &amp; Hình ảnh — Môn Hoạt động trải nghiệm</span>
+            </h2>
+            <p className="mt-0.5 text-xs font-semibold text-[#6b4869]">
+              Dán đường link Google Drive, Padlet hoặc Google Form để học sinh vào môn Hoạt động trải nghiệm bấm nút nộp video, hình ảnh thực hành.
+            </p>
+            <form
+              onSubmit={handleSavePage}
+              className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2"
+            >
+              <div>
+                <label className="block text-xs font-extrabold text-[#4f1d4b]">
+                  Tiêu đề khung nộp bài
+                </label>
+                <input
+                  type="text"
+                  value={cfgDraft.hdtnSubmissionTitle ?? ''}
+                  onChange={(e) =>
+                    setCfgDraft((p) => ({ ...p, hdtnSubmissionTitle: e.target.value }))
+                  }
+                  placeholder="Nộp video & hình ảnh Hoạt động trải nghiệm"
+                  className="mt-1 w-full rounded-xl border border-purple-200 bg-white px-3.5 py-2 text-sm font-bold text-[#4f1d4b]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-extrabold text-[#4f1d4b]">
+                  Đường link nộp video &amp; hình ảnh (https://...)
+                </label>
+                <input
+                  type="url"
+                  value={cfgDraft.hdtnSubmissionUrl ?? ''}
+                  onChange={(e) =>
+                    setCfgDraft((p) => ({ ...p, hdtnSubmissionUrl: e.target.value }))
+                  }
+                  placeholder="https://drive.google.com/... hoặc https://padlet.com/..."
+                  className="mt-1 w-full rounded-xl border border-purple-200 bg-white px-3.5 py-2 text-sm font-semibold text-[#4f1d4b]"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-xs font-extrabold text-[#4f1d4b]">
+                  Hướng dẫn nộp bài cho học sinh
+                </label>
+                <input
+                  type="text"
+                  value={cfgDraft.hdtnSubmissionNote ?? ''}
+                  onChange={(e) =>
+                    setCfgDraft((p) => ({ ...p, hdtnSubmissionNote: e.target.value }))
+                  }
+                  placeholder="Các con bấm vào nút bên dưới để tải video hoặc hình ảnh sản phẩm thực hành lên nộp cho cô Tú nhé!"
+                  className="mt-1 w-full rounded-xl border border-purple-200 bg-white px-3.5 py-2 text-sm font-semibold text-[#4f1d4b]"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <button
+                  type="submit"
+                  disabled={isSavingConfig}
+                  className="btn-violet cursor-pointer rounded-xl px-6 py-2.5 text-xs font-extrabold disabled:opacity-60"
+                >
+                  {isSavingConfig ? 'Đang lưu đường link...' : 'Lưu đường link nộp bài HĐTN'}
+                </button>
+              </div>
+            </form>
+          </section>
         </div>
       )}
 
-      {/* TAB 3: Thêm & Quản lý Trò chơi */}
+      {/* TAB 3: Ôn tập trực tuyến (Online Review Quiz Manager) */}
+      {activeTab === 'review' && (
+        <div className="mt-6">
+          <TeacherQuizManager
+            students={students}
+            reviewQuizzes={reviewQuizzes}
+            reviewAttempts={reviewAttempts}
+            reviewLinks={reviewLinks}
+            onAddReviewLink={onAddReviewLink}
+            onRemoveReviewLink={onRemoveReviewLink}
+            onToast={showToast}
+            onError={(msg) => setActionError(msg)}
+          />
+        </div>
+      )}
+
+      {/* TAB 4: Thêm & Quản lý Trò chơi */}
       {activeTab === 'games' && (
         <div className="mt-6 space-y-6">
           <section className="glass-panel rounded-[1.75rem] p-6">
@@ -2235,6 +2759,55 @@ export function TeacherView({
                 onChange={(e) => setCfgDraft((p) => ({ ...p, footerCredit: e.target.value }))}
                 className="mt-1 w-full max-w-sm rounded-xl border border-purple-200 bg-white px-3.5 py-2 text-sm font-bold text-[#4f1d4b]"
               />
+            </div>
+
+            <div className="md:col-span-2 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4">
+              <p className="text-xs font-extrabold text-emerald-900">
+                🌿 Đường link nộp Video &amp; Hình ảnh — Môn Hoạt động trải nghiệm
+              </p>
+              <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-extrabold text-[#4f1d4b]">
+                    Tiêu đề khung nộp bài
+                  </label>
+                  <input
+                    type="text"
+                    value={cfgDraft.hdtnSubmissionTitle ?? ''}
+                    onChange={(e) =>
+                      setCfgDraft((p) => ({ ...p, hdtnSubmissionTitle: e.target.value }))
+                    }
+                    placeholder="Nộp video & hình ảnh Hoạt động trải nghiệm"
+                    className="mt-1 w-full rounded-xl border border-purple-200 bg-white px-3.5 py-2 text-sm font-bold text-[#4f1d4b]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-extrabold text-[#4f1d4b]">
+                    Đường link nộp bài (https://...)
+                  </label>
+                  <input
+                    type="url"
+                    value={cfgDraft.hdtnSubmissionUrl ?? ''}
+                    onChange={(e) =>
+                      setCfgDraft((p) => ({ ...p, hdtnSubmissionUrl: e.target.value }))
+                    }
+                    placeholder="https://drive.google.com/... hoặc https://padlet.com/..."
+                    className="mt-1 w-full rounded-xl border border-purple-200 bg-white px-3.5 py-2 text-sm font-semibold text-[#4f1d4b]"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-extrabold text-[#4f1d4b]">
+                    Ghi chú hướng dẫn nộp bài
+                  </label>
+                  <input
+                    type="text"
+                    value={cfgDraft.hdtnSubmissionNote ?? ''}
+                    onChange={(e) =>
+                      setCfgDraft((p) => ({ ...p, hdtnSubmissionNote: e.target.value }))
+                    }
+                    className="mt-1 w-full rounded-xl border border-purple-200 bg-white px-3.5 py-2 text-sm font-semibold text-[#4f1d4b]"
+                  />
+                </div>
+              </div>
             </div>
 
             <div className="flex items-center justify-between gap-3 md:col-span-2">

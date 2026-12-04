@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -19,6 +20,29 @@ import {
   verifyTeacherPassword,
   verifyTeacherSessionToken,
 } from './src/server/teacherAuth.ts';
+import {
+  commitFirestoreWrites,
+  getFirestoreDoc,
+  listPublicCollection,
+} from './src/server/firestoreRest.ts';
+import {
+  buildQuizExportXlsxBuffer,
+  buildQuizSession,
+  buildSampleTemplateXlsxBuffer,
+  checkSingleAnswer,
+  generateQuizId,
+  gradeQuizSubmission,
+  parseUploadedQuizFile,
+  sanitizeQuizId,
+  validateQuizInput,
+  verifyAttemptToken,
+} from './src/server/reviewQuizService.ts';
+import type {
+  ReviewQuizAttempt,
+  ReviewQuizQuestion,
+  ReviewQuizSummary,
+  StudentRecord,
+} from './src/types/classroom.ts';
 
 const PORT = 3000;
 const ROOT_DIR = process.cwd();
@@ -30,9 +54,150 @@ function isHttpsRequest(req: express.Request): boolean {
   return req.secure || forwardedProto.split(',')[0]?.trim().toLowerCase() === 'https';
 }
 
+function isTrustedOrigin(req: express.Request): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  if (!host) return true;
+  try {
+    const parsed = new URL(origin);
+    const allowedHosts = String(host)
+      .split(',')
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean);
+    return allowedHosts.includes(parsed.host.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function requireTeacherSession(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+): void {
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !isTrustedOrigin(req)) {
+    res.status(403).json({
+      ok: false,
+      error: 'Nguồn yêu cầu không hợp lệ.',
+    });
+    return;
+  }
+  const token = parseCookieValue(req.headers.cookie, TEACHER_SESSION_COOKIE_NAME);
+  if (!verifyTeacherSessionToken(token)) {
+    res.status(401).json({
+      ok: false,
+      error: 'Vui lòng đăng nhập chế độ Giáo viên để thực hiện thao tác này.',
+    });
+    return;
+  }
+  next();
+}
+
 async function startServer() {
   await fs.mkdir(GAMES_RUNTIME_DIR, { recursive: true });
   await fs.mkdir(LESSON_FILES_DIR, { recursive: true });
+
+  const submittedAttemptIds = new Set<string>();
+  const markAttemptSubmitted = (attemptId: string) => {
+    if (submittedAttemptIds.size > 5000) {
+      submittedAttemptIds.clear();
+    }
+    submittedAttemptIds.add(attemptId);
+  };
+
+  const ALLOWED_QUIZ_IMAGE_MIMES = new Set([
+    'image/png',
+    'image/jpeg',
+    'image/webp',
+    'image/gif',
+    'image/bmp',
+  ]);
+  const MAX_QUIZ_IMAGE_DATA_URL_LEN = 750_000;
+  const QUIZ_MEDIA_ID_REGEX = /^qm-[a-zA-Z0-9_-]{6,40}$/;
+
+  const quizMediaCache = new Map<string, { mimeType: string; buffer: Buffer }>();
+  const cacheQuizMedia = (mediaId: string, entry: { mimeType: string; buffer: Buffer }) => {
+    if (quizMediaCache.has(mediaId)) {
+      quizMediaCache.delete(mediaId);
+    } else if (quizMediaCache.size >= 250) {
+      const oldestKey = quizMediaCache.keys().next().value;
+      if (oldestKey) quizMediaCache.delete(oldestKey);
+    }
+    quizMediaCache.set(mediaId, entry);
+  };
+
+  const parseAndValidateImageDataUrl = (raw: string): {
+    mimeType: string;
+    dataUrl: string;
+    buffer: Buffer;
+  } => {
+    const trimmed = String(raw ?? '').trim();
+    const match = trimmed.match(
+      /^data:(image\/(?:png|jpeg|jpg|webp|gif|bmp));base64,([a-zA-Z0-9+/=\s]+)$/i
+    );
+    if (!match) {
+      throw new Error(
+        'Định dạng hình ảnh chưa hỗ trợ. Vui lòng chọn ảnh PNG, JPG, WEBP, GIF hoặc BMP.'
+      );
+    }
+    const mimeType =
+      match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+    if (!ALLOWED_QUIZ_IMAGE_MIMES.has(mimeType)) {
+      throw new Error('Định dạng hình ảnh không được phép.');
+    }
+    const base64Body = match[2].replace(/\s+/g, '');
+    const dataUrl = `data:${mimeType};base64,${base64Body}`;
+    if (dataUrl.length > MAX_QUIZ_IMAGE_DATA_URL_LEN) {
+      throw new Error('Hình ảnh quá lớn (tối đa khoảng 500 KB sau khi nén).');
+    }
+    const buffer = Buffer.from(base64Body, 'base64');
+    if (buffer.byteLength === 0) {
+      throw new Error('Dữ liệu hình ảnh bị trống hoặc hỏng.');
+    }
+    return { mimeType, dataUrl, buffer };
+  };
+
+  const saveQuizMediaImage = async (params: {
+    mimeType?: string;
+    dataUrl: string;
+  }): Promise<string> => {
+    const validated = parseAndValidateImageDataUrl(params.dataUrl);
+    const hash = crypto
+      .createHash('sha256')
+      .update(validated.dataUrl, 'utf8')
+      .digest('hex')
+      .slice(0, 18);
+    const mediaId = `qm-${hash}`;
+
+    if (!quizMediaCache.has(mediaId)) {
+      const existing = await getFirestoreDoc<Record<string, unknown>>(
+        'review_quiz_media',
+        mediaId
+      );
+      if (!existing) {
+        await commitFirestoreWrites([
+          {
+            type: 'set',
+            collectionId: 'review_quiz_media',
+            docId: mediaId,
+            data: {
+              isPublic: true,
+              mimeType: validated.mimeType,
+              dataUrl: validated.dataUrl,
+            },
+            serverTimestampFields: ['createdAt'],
+          },
+        ]);
+      }
+      cacheQuizMedia(mediaId, {
+        mimeType: validated.mimeType,
+        buffer: validated.buffer,
+      });
+    }
+
+    return `/api/quiz-media/${mediaId}`;
+  };
 
   const app = express();
   app.set('trust proxy', 1);
@@ -89,6 +254,647 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true, authenticated: false });
   });
+
+  // =========================================================================
+  // Online Review Quiz APIs (Teacher Admin - Protected by HttpOnly Session)
+  // =========================================================================
+
+  app.get(
+    '/api/teacher/review-quizzes/sample-template',
+    requireTeacherSession,
+    async (_req, res) => {
+      try {
+        const buffer = await buildSampleTemplateXlsxBuffer();
+        res.setHeader(
+          'Content-Type',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        );
+        res.setHeader(
+          'Content-Disposition',
+          'attachment; filename="mau-nhap-cau-hoi-tho-may.xlsx"'
+        );
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(buffer);
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Không thể tạo tệp Excel mẫu.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/teacher/review-quizzes/parse-file',
+    requireTeacherSession,
+    express.raw({
+      type: () => true,
+      limit: '15mb',
+    }),
+    async (req, res) => {
+      try {
+        const fileName = String(req.query.fileName ?? 'cau-hoi.docx');
+        const defaultTopic = String(req.query.defaultTopic ?? '').trim();
+        const rawLevel = Number(req.query.defaultLevel ?? 1);
+        const defaultLevel = rawLevel === 2 ? 2 : rawLevel === 3 ? 3 : 1;
+        const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+
+        const parsed = await parseUploadedQuizFile({
+          buffer: bodyBuf,
+          fileName,
+          defaults: {
+            defaultTopic: defaultTopic || undefined,
+            defaultLevel,
+          },
+          onSaveEmbeddedImage: saveQuizMediaImage,
+        });
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ ok: true, ...parsed });
+      } catch (err) {
+        res.status(422).json({
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Không thể phân tích tệp câu hỏi tải lên.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/teacher/review-quizzes/upload-image',
+    requireTeacherSession,
+    express.json({ limit: '1.2mb' }),
+    async (req, res) => {
+      try {
+        const rawDataUrl =
+          req.body && typeof req.body === 'object' && 'dataUrl' in req.body
+            ? String((req.body as { dataUrl?: unknown }).dataUrl ?? '')
+            : '';
+        const url = await saveQuizMediaImage({ dataUrl: rawDataUrl });
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ ok: true, url });
+      } catch (err) {
+        res.status(422).json({
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Không thể tải hình ảnh đáp án lên máy chủ.',
+        });
+      }
+    }
+  );
+
+  app.get('/api/quiz-media/:mediaId', async (req, res) => {
+    try {
+      const mediaId = String(req.params.mediaId ?? '');
+      if (!QUIZ_MEDIA_ID_REGEX.test(mediaId)) {
+        res.status(400).send('Mã hình ảnh không hợp lệ.');
+        return;
+      }
+
+      let cached = quizMediaCache.get(mediaId);
+      if (cached) {
+        // Refresh LRU order
+        cacheQuizMedia(mediaId, cached);
+      } else {
+        const doc = await getFirestoreDoc<Record<string, unknown>>(
+          'review_quiz_media',
+          mediaId
+        );
+        if (!doc || typeof doc.dataUrl !== 'string') {
+          res.status(404).send('Không tìm thấy hình ảnh câu hỏi.');
+          return;
+        }
+        const validated = parseAndValidateImageDataUrl(doc.dataUrl);
+        cached = { mimeType: validated.mimeType, buffer: validated.buffer };
+        cacheQuizMedia(mediaId, cached);
+      }
+
+      res.setHeader('Content-Type', cached.mimeType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.send(cached.buffer);
+    } catch {
+      res.status(404).send('Không tìm thấy hình ảnh câu hỏi.');
+    }
+  });
+
+  app.get(
+    '/api/teacher/review-quizzes/:quizId',
+    requireTeacherSession,
+    async (req, res) => {
+      try {
+        const quizId = sanitizeQuizId(req.params.quizId);
+        const [quizDoc, bankDoc] = await Promise.all([
+          getFirestoreDoc<Record<string, unknown>>('review_quizzes', quizId),
+          getFirestoreDoc<Record<string, unknown>>('review_quiz_banks', quizId),
+        ]);
+        if (!quizDoc || !bankDoc) {
+          res.status(404).json({ ok: false, error: 'Không tìm thấy đề ôn tập.' });
+          return;
+        }
+        const questions = Array.isArray(bankDoc.questions)
+          ? (bankDoc.questions as ReviewQuizQuestion[])
+          : [];
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          ok: true,
+          quiz: {
+            ...quizDoc,
+            id: quizId,
+            questions,
+          },
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Không thể tải chi tiết đề ôn tập.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/teacher/review-quizzes',
+    requireTeacherSession,
+    express.json({ limit: '2mb' }),
+    async (req, res) => {
+      try {
+        const validated = validateQuizInput(req.body);
+        const quizId = generateQuizId();
+
+        await commitFirestoreWrites([
+          {
+            type: 'set',
+            collectionId: 'review_quizzes',
+            docId: quizId,
+            data: {
+              isPublic: true,
+              ...validated.summary,
+            },
+            serverTimestampFields: ['createdAt', 'updatedAt'],
+          },
+          {
+            type: 'set',
+            collectionId: 'review_quiz_banks',
+            docId: quizId,
+            data: {
+              quizId,
+              questions: validated.questions,
+            },
+            serverTimestampFields: ['updatedAt'],
+          },
+        ]);
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(201).json({
+          ok: true,
+          quizId,
+          quiz: {
+            id: quizId,
+            ...validated.summary,
+            questions: validated.questions,
+          },
+        });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Không thể tạo đề ôn tập mới.',
+        });
+      }
+    }
+  );
+
+  app.put(
+    '/api/teacher/review-quizzes/:quizId',
+    requireTeacherSession,
+    express.json({ limit: '2mb' }),
+    async (req, res) => {
+      try {
+        const quizId = sanitizeQuizId(req.params.quizId);
+        const existing = await getFirestoreDoc<Record<string, unknown>>(
+          'review_quizzes',
+          quizId
+        );
+        if (!existing) {
+          res.status(404).json({ ok: false, error: 'Không tìm thấy đề ôn tập để cập nhật.' });
+          return;
+        }
+        const validated = validateQuizInput(req.body);
+
+        await commitFirestoreWrites([
+          {
+            type: 'patch',
+            collectionId: 'review_quizzes',
+            docId: quizId,
+            data: {
+              ...validated.summary,
+            },
+            serverTimestampFields: ['updatedAt'],
+          },
+          {
+            type: 'patch',
+            collectionId: 'review_quiz_banks',
+            docId: quizId,
+            data: {
+              questions: validated.questions,
+            },
+            serverTimestampFields: ['updatedAt'],
+          },
+        ]);
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          ok: true,
+          quizId,
+          quiz: {
+            id: quizId,
+            ...validated.summary,
+            questions: validated.questions,
+          },
+        });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Không thể cập nhật đề ôn tập.',
+        });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/teacher/review-quizzes/:quizId/publish',
+    requireTeacherSession,
+    express.json({ limit: '16kb' }),
+    async (req, res) => {
+      try {
+        const quizId = sanitizeQuizId(req.params.quizId);
+        const published = Boolean(
+          req.body && typeof req.body === 'object'
+            ? (req.body as { published?: unknown }).published
+            : false
+        );
+
+        await commitFirestoreWrites([
+          {
+            type: 'patch',
+            collectionId: 'review_quizzes',
+            docId: quizId,
+            data: { published },
+            serverTimestampFields: ['updatedAt'],
+          },
+        ]);
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ ok: true, quizId, published });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Không thể thay đổi trạng thái công bố của đề ôn tập.',
+        });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/teacher/review-quizzes/:quizId',
+    requireTeacherSession,
+    async (req, res) => {
+      try {
+        const quizId = sanitizeQuizId(req.params.quizId);
+        await commitFirestoreWrites([
+          { type: 'delete', collectionId: 'review_quizzes', docId: quizId },
+          { type: 'delete', collectionId: 'review_quiz_banks', docId: quizId },
+        ]);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ ok: true, quizId });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error:
+            err instanceof Error ? err.message : 'Không thể xóa đề ôn tập.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/teacher/review-quizzes/:quizId/export-excel',
+    requireTeacherSession,
+    async (req, res) => {
+      try {
+        const quizId = sanitizeQuizId(req.params.quizId);
+        const [quizDoc, bankDoc, studentDocs, attemptDocs] = await Promise.all([
+          getFirestoreDoc<Record<string, unknown>>('review_quizzes', quizId),
+          getFirestoreDoc<Record<string, unknown>>('review_quiz_banks', quizId),
+          listPublicCollection<Record<string, unknown>>('students'),
+          listPublicCollection<Record<string, unknown>>('review_attempts', {
+            field: 'quizId',
+            value: quizId,
+          }),
+        ]);
+
+        if (!quizDoc || !bankDoc) {
+          res.status(404).json({ ok: false, error: 'Không tìm thấy đề ôn tập.' });
+          return;
+        }
+
+        const quiz = quizDoc as unknown as ReviewQuizSummary;
+        const questions = Array.isArray(bankDoc.questions)
+          ? (bankDoc.questions as ReviewQuizQuestion[])
+          : [];
+        const roster: StudentRecord[] = studentDocs.map((s) => ({
+          id: s.id,
+          name: String(s.name ?? ''),
+          bonusStars: Number(s.bonusStars ?? 0),
+        }));
+        const attempts: ReviewQuizAttempt[] = attemptDocs.map((a) => ({
+          id: a.id,
+          quizId: String(a.quizId ?? quizId),
+          quizTitle: String(a.quizTitle ?? quiz.title),
+          subjectId: (a.subjectId as ReviewQuizAttempt['subjectId']) ?? quiz.subjectId,
+          studentName: String(a.studentName ?? ''),
+          correctCount: Number(a.correctCount ?? 0),
+          wrongCount: Number(a.wrongCount ?? 0),
+          totalCount: Number(a.totalCount ?? 1),
+          score: Number(a.score ?? 0),
+          percentage: Number(a.percentage ?? 0),
+          durationSeconds: Number(a.durationSeconds ?? 0),
+          badge: (a.badge as ReviewQuizAttempt['badge']) ?? 'co-gang',
+          wrongQuestionIds: Array.isArray(a.wrongQuestionIds)
+            ? a.wrongQuestionIds.map(String)
+            : [],
+          questionOutcomes: Array.isArray(a.questionOutcomes)
+            ? (a.questionOutcomes as ReviewQuizAttempt['questionOutcomes'])
+            : [],
+          submittedAt: String(a.submittedAt ?? ''),
+        }));
+
+        const xlsxBuffer = await buildQuizExportXlsxBuffer({
+          quiz,
+          questions,
+          roster,
+          attempts,
+        });
+
+        const safeSlug = quiz.title
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/đ/gi, 'd')
+          .replace(/[^a-zA-Z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .toLowerCase()
+          .slice(0, 48) || 'ket-qua-on-tap';
+
+        res.setHeader(
+          'Content-Type',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        );
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="ket-qua-${safeSlug}.xlsx"`
+        );
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(xlsxBuffer);
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Không thể xuất báo cáo Excel.',
+        });
+      }
+    }
+  );
+
+  // =========================================================================
+  // Online Review Quiz APIs (Student Runtime - Server-Side Grading)
+  // =========================================================================
+
+  app.post(
+    '/api/review-quizzes/start',
+    express.json({ limit: '64kb' }),
+    async (req, res) => {
+      try {
+        const body = (req.body ?? {}) as {
+          quizId?: unknown;
+          studentName?: unknown;
+          retryQuestionIds?: unknown;
+        };
+        const quizId = sanitizeQuizId(String(body.quizId ?? ''));
+        const studentName = String(body.studentName ?? '').trim();
+        const retryQuestionIds = Array.isArray(body.retryQuestionIds)
+          ? body.retryQuestionIds.map(String).slice(0, 200)
+          : undefined;
+
+        const [quizDoc, bankDoc] = await Promise.all([
+          getFirestoreDoc<Record<string, unknown>>('review_quizzes', quizId),
+          getFirestoreDoc<Record<string, unknown>>('review_quiz_banks', quizId),
+        ]);
+
+        if (!quizDoc || !bankDoc) {
+          res.status(404).json({ ok: false, error: 'Không tìm thấy đề ôn tập này.' });
+          return;
+        }
+        if (!quizDoc.published) {
+          res.status(403).json({
+            ok: false,
+            error: 'Đề ôn tập này đang ở chế độ nháp, chưa công bố.',
+          });
+          return;
+        }
+
+        const quiz = quizDoc as unknown as ReviewQuizSummary;
+        const questions = Array.isArray(bankDoc.questions)
+          ? (bankDoc.questions as ReviewQuizQuestion[])
+          : [];
+
+        const session = buildQuizSession({
+          quiz,
+          questions,
+          studentName,
+          retryQuestionIds,
+        });
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ ok: true, session });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Không thể bắt đầu phiên làm bài ôn tập.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/review-quizzes/check-answer',
+    express.json({ limit: '32kb' }),
+    async (req, res) => {
+      try {
+        const body = (req.body ?? {}) as {
+          attemptToken?: unknown;
+          questionId?: unknown;
+          selectedIndex?: unknown;
+        };
+        const tokenPayload = verifyAttemptToken(String(body.attemptToken ?? ''));
+        if (!tokenPayload) {
+          res.status(401).json({
+            ok: false,
+            error: 'Phiên làm bài đã hết hạn hoặc không hợp lệ.',
+          });
+          return;
+        }
+
+        const bankDoc = await getFirestoreDoc<Record<string, unknown>>(
+          'review_quiz_banks',
+          tokenPayload.quizId
+        );
+        if (!bankDoc || !Array.isArray(bankDoc.questions)) {
+          res.status(404).json({ ok: false, error: 'Không tìm thấy ngân hàng câu hỏi.' });
+          return;
+        }
+
+        const result = checkSingleAnswer({
+          tokenPayload,
+          questions: bankDoc.questions as ReviewQuizQuestion[],
+          questionId: String(body.questionId ?? ''),
+          selectedIndex: Number(body.selectedIndex),
+        });
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error:
+            err instanceof Error ? err.message : 'Không thể kiểm tra đáp án.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/review-quizzes/submit',
+    express.json({ limit: '128kb' }),
+    async (req, res) => {
+      try {
+        const body = (req.body ?? {}) as {
+          attemptToken?: unknown;
+          answers?: unknown;
+        };
+        const tokenPayload = verifyAttemptToken(String(body.attemptToken ?? ''));
+        if (!tokenPayload) {
+          res.status(401).json({
+            ok: false,
+            error: 'Phiên làm bài không hợp lệ hoặc đã hết hạn. Con hãy làm lại nhé!',
+          });
+          return;
+        }
+
+        if (submittedAttemptIds.has(tokenPayload.attemptId)) {
+          res.status(409).json({
+            ok: false,
+            error: 'Lượt làm bài này đã được nộp và chấm điểm rồi.',
+          });
+          return;
+        }
+
+        const bankDoc = await getFirestoreDoc<Record<string, unknown>>(
+          'review_quiz_banks',
+          tokenPayload.quizId
+        );
+        if (!bankDoc || !Array.isArray(bankDoc.questions)) {
+          res.status(404).json({ ok: false, error: 'Không tìm thấy ngân hàng câu hỏi.' });
+          return;
+        }
+
+        const rawAnswers =
+          body.answers && typeof body.answers === 'object'
+            ? (body.answers as Record<string, unknown>)
+            : {};
+        const cleanAnswers: Record<string, number> = {};
+        for (const [qId, val] of Object.entries(rawAnswers)) {
+          const num = Number(val);
+          if (Number.isInteger(num) && num >= 0 && num <= 3) {
+            cleanAnswers[qId] = num;
+          }
+        }
+
+        const graded = gradeQuizSubmission({
+          tokenPayload,
+          questions: bankDoc.questions as ReviewQuizQuestion[],
+          answers: cleanAnswers,
+        });
+
+        // Save immutable history record to Firestore unless this was a targeted wrong-question review session
+        if (!graded.isWrongReviewMode) {
+          await commitFirestoreWrites([
+            {
+              type: 'set',
+              collectionId: 'review_attempts',
+              docId: graded.attemptId,
+              data: {
+                isPublic: true,
+                quizId: graded.quizId,
+                quizTitle: graded.quizTitle,
+                subjectId: graded.subjectId,
+                studentName: graded.studentName,
+                correctCount: graded.correctCount,
+                wrongCount: graded.wrongCount,
+                totalCount: graded.totalCount,
+                score: graded.score,
+                percentage: graded.percentage,
+                durationSeconds: graded.durationSeconds,
+                badge: graded.badge,
+                wrongQuestionIds: graded.wrongQuestionIds,
+                questionOutcomes: graded.questionOutcomes,
+                submittedAt: graded.submittedAt,
+                serverSig: graded.serverSig,
+              },
+              serverTimestampFields: ['createdAt'],
+            },
+          ]);
+        }
+
+        markAttemptSubmitted(tokenPayload.attemptId);
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ ok: true, result: graded });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Không thể chấm điểm và lưu kết quả bài làm.',
+        });
+      }
+    }
+  );
 
   // Upload lesson attachment (image, pdf, docx, doc)
   app.post(

@@ -6,6 +6,7 @@ import type {
   QuizResult,
   RouteTab,
   StudentRecord,
+  TeamId,
 } from '../types/classroom';
 import {
   calculateStarsEarned,
@@ -34,7 +35,7 @@ export function PracticeView({
   onNavigate,
 }: PracticeViewProps) {
   const [studentName, setStudentName] = useState(currentStudentName);
-  const [teamId, setTeamId] = useState<1 | 2 | 3 | 4>(1);
+  const [teamId, setTeamId] = useState<TeamId>(1);
   const [topic, setTopic] = useState<PracticeTopic>('mul-6-9');
   const [formError, setFormError] = useState('');
 
@@ -188,18 +189,20 @@ export function PracticeView({
                   htmlFor="team-select"
                   className="block text-sm font-extrabold text-[#4f1d4b]"
                 >
-                  Tổ của em / Your Team
+                  Nhóm của em / Your Group (1–6)
                 </label>
                 <select
                   id="team-select"
                   value={teamId}
-                  onChange={(e) => setTeamId(Number(e.target.value) as 1 | 2 | 3 | 4)}
+                  onChange={(e) => setTeamId(Number(e.target.value) as TeamId)}
                   className="mt-1.5 w-full rounded-2xl border border-purple-200 bg-white/90 px-4 py-3 text-sm font-bold text-[#4f1d4b] focus:border-purple-500 focus:outline-none"
                 >
-                  <option value={1}>Tổ 1 / Team 1</option>
-                  <option value={2}>Tổ 2 / Team 2</option>
-                  <option value={3}>Tổ 3 / Team 3</option>
-                  <option value={4}>Tổ 4 / Team 4</option>
+                  <option value={1}>Nhóm 1 / Group 1</option>
+                  <option value={2}>Nhóm 2 / Group 2</option>
+                  <option value={3}>Nhóm 3 / Group 3</option>
+                  <option value={4}>Nhóm 4 / Group 4</option>
+                  <option value={5}>Nhóm 5 / Group 5</option>
+                  <option value={6}>Nhóm 6 / Group 6</option>
                 </select>
               </div>
 
@@ -250,7 +253,7 @@ export function PracticeView({
           </h1>
           <p className="text-xs font-extrabold text-[#7d26c9]">Well Done!</p>
           <p className="mt-2 text-base font-bold text-[#4f1d4b]">
-            {finishedResult.studentName} (Tổ {finishedResult.teamId}) ·{' '}
+            {finishedResult.studentName} (Nhóm {finishedResult.teamId}) ·{' '}
             {finishedResult.topicLabel}
           </p>
 

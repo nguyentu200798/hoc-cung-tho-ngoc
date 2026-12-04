@@ -6,6 +6,7 @@ declare module 'mammoth' {
 
   const mammoth: {
     convertToHtml(input: { path?: string; buffer?: Buffer }): Promise<MammothResult>;
+    extractRawText(input: { path?: string; buffer?: Buffer }): Promise<MammothResult>;
   };
 
   export default mammoth;

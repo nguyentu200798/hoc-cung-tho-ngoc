@@ -173,24 +173,69 @@ export function ActivitiesView({
         )}
       </section>
 
-      {/* 3. Team Competition */}
+      {/* 3. Team Competition — 6 Groups */}
       <section className="glass-panel mt-6 rounded-[1.75rem] p-6 md:p-7">
-        <h2 className="font-display text-xl font-extrabold text-[#4f1d4b]">
-          ⭐ Thi đua tổ / nhóm · Team Points
-        </h2>
-
-        <div className="mt-4 grid grid-cols-2 gap-4 md:grid-cols-4">
-          {teams.map((team) => (
-            <div key={team.teamId} className="glass-card rounded-2xl p-5 text-center">
-              <p className="text-sm font-extrabold text-[#4f1d4b]">
-                {team.name} · {team.nameEn}
-              </p>
-              <p className="font-display mt-1.5 text-3xl font-extrabold text-[#4f1d4b] tabular-nums">
-                {team.points} điểm
-              </p>
-            </div>
-          ))}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-xl font-extrabold text-[#4f1d4b]">
+            ⭐ Thi đua 6 nhóm · 6-Group Points
+          </h2>
+          <span className="rounded-full bg-white/80 px-3 py-1 text-xs font-extrabold text-[#7d26c9]">
+            6 nhóm thi đua · Lớp 3.17
+          </span>
         </div>
+
+        {(() => {
+          const sixTeams = [...teams].sort((a, b) => a.teamId - b.teamId);
+          const maxPts = Math.max(1, ...sixTeams.map((t) => t.points));
+          const rankedIds = [...sixTeams]
+            .sort((a, b) => b.points - a.points || a.teamId - b.teamId)
+            .map((t) => t.teamId);
+
+          return (
+            <div className="mt-4 grid grid-cols-2 gap-3.5 sm:grid-cols-3">
+              {sixTeams.map((team) => {
+                const rankIdx = rankedIds.indexOf(team.teamId);
+                const rankBadge =
+                  team.points > 0
+                    ? rankIdx === 0
+                      ? '🥇 Hạng 1'
+                      : rankIdx === 1
+                        ? '🥈 Hạng 2'
+                        : rankIdx === 2
+                          ? '🥉 Hạng 3'
+                          : `Hạng ${rankIdx + 1}`
+                    : 'Đang thi đua';
+                const pct = Math.min(100, Math.round((team.points / maxPts) * 100));
+
+                return (
+                  <div
+                    key={team.teamId}
+                    className={`glass-card rounded-2xl p-4 text-center sm:p-5 ${
+                      team.points > 0 && rankIdx === 0 ? 'ring-2 ring-amber-400' : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[11px] font-extrabold text-[#7d26c9]">
+                      <span>Nhóm {team.teamId}</span>
+                      <span>{rankBadge}</span>
+                    </div>
+                    <p className="mt-1 text-sm font-extrabold text-[#4f1d4b]">
+                      {team.name} · {team.nameEn}
+                    </p>
+                    <p className="font-display mt-1.5 text-3xl font-extrabold text-[#4f1d4b] tabular-nums">
+                      {team.points} <span className="text-sm font-bold text-[#7d4e78]">điểm</span>
+                    </p>
+                    <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-purple-100/80">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-[#ff6db3] to-[#8b2cf5] transition-all duration-300"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()}
       </section>
 
       {/* 4. Class Photos — Large "Hình ảnh của lớp / Class Photos" Sticker Replaces Heading Text */}

@@ -22,12 +22,16 @@ import type {
   ActivityMemory,
   CustomGame,
   QuizResult,
+  ReviewAssignmentLink,
+  ReviewQuizAttempt,
+  ReviewQuizSummary,
   RouteTab,
   SiteConfig,
   StudentAchievement,
   StudentRecord,
   SubjectId,
   SubjectLesson,
+  TeamId,
   TeamScore,
   WeeklyHonor,
   WeeklyTask,
@@ -36,6 +40,7 @@ import {
   addActivityRemote,
   addGameRemote,
   addQuizResultRemote,
+  addReviewLinkRemote,
   addStudentAchievementRemote,
   addStudentRemote,
   addStudentsBatchRemote,
@@ -47,6 +52,7 @@ import {
   publishWeeklyHonorsRemote,
   removeActivityRemote,
   removeGameRemote,
+  removeReviewLinkRemote,
   removeStudentAchievementRemote,
   removeStudentRemote,
   removeSubjectLessonRemote,
@@ -57,6 +63,9 @@ import {
   subscribeActivities,
   subscribeQuizResults,
   subscribeRemoteGames,
+  subscribeReviewAttempts,
+  subscribeReviewLinks,
+  subscribeReviewQuizzes,
   subscribeSiteConfig,
   subscribeStudentAchievements,
   subscribeStudents,
@@ -66,8 +75,10 @@ import {
   subscribeWeeklyHonors,
   toggleTaskRemote,
   updateGameRemote,
+  upsertSubjectLessonRemote,
 } from './utils/classroomSync';
 import { loadCustomGames, persistCustomGames } from './utils/gameStorage';
+import { normalizeSixTeams } from './utils/reviewQuizEngine';
 import {
   loadActiveStudentName,
   saveActiveStudentName,
@@ -133,7 +144,7 @@ export default function App() {
   const initial = loadClassroomState();
   const [siteConfig, setSiteConfig] = useState<SiteConfig>(DEFAULT_SITE_CONFIG);
   const [quizResults, setQuizResults] = useState<QuizResult[]>(initial.quizResults);
-  const [teams, setTeams] = useState<TeamScore[]>(initial.teams);
+  const [teams, setTeams] = useState<TeamScore[]>(() => normalizeSixTeams(initial.teams));
   const [students, setStudents] = useState<StudentRecord[]>(initial.students);
   const [studentAchievements, setStudentAchievements] = useState<StudentAchievement[]>([]);
   const [weeklyHonors, setWeeklyHonors] = useState<WeeklyHonor[]>([]);
@@ -142,6 +153,9 @@ export default function App() {
   const [customLessons, setCustomLessons] = useState<SubjectLesson[]>([]);
   const [localGames, setLocalGames] = useState<CustomGame[]>([]);
   const [remoteGames, setRemoteGames] = useState<CustomGame[]>([]);
+  const [reviewQuizzes, setReviewQuizzes] = useState<ReviewQuizSummary[]>([]);
+  const [reviewAttempts, setReviewAttempts] = useState<ReviewQuizAttempt[]>([]);
+  const [reviewLinks, setReviewLinks] = useState<ReviewAssignmentLink[]>([]);
 
   useEffect(() => {
     let active = true;
@@ -171,6 +185,9 @@ export default function App() {
       subscribeSubjectLessons(setCustomLessons),
       subscribeRemoteGames(setRemoteGames),
       subscribeQuizResults(setQuizResults),
+      subscribeReviewQuizzes(setReviewQuizzes),
+      subscribeReviewAttempts(setReviewAttempts),
+      subscribeReviewLinks(setReviewLinks),
     ];
 
     return () => {
@@ -350,13 +367,14 @@ export default function App() {
     }
   };
 
-  const handleAdjustTeamPoints = async (teamId: 1 | 2 | 3 | 4, delta: number) => {
+  const handleAdjustTeamPoints = async (teamId: TeamId, delta: number) => {
+    const normalized = normalizeSixTeams(teams);
     if (isTeacherAuthorized) {
-      await saveTeamPointsRemote(teams, teamId, delta);
+      await saveTeamPointsRemote(normalized, teamId, delta);
       return;
     }
     setTeams((prev) => {
-      const next = prev.map((t) =>
+      const next = normalizeSixTeams(prev).map((t) =>
         t.teamId === teamId ? { ...t, points: Math.max(0, t.points + delta) } : t
       );
       saveTeams(next);
@@ -481,6 +499,12 @@ export default function App() {
             selectedSubjectId={selectedSubjectId}
             onSelectSubject={setSelectedSubjectId}
             customLessons={customLessons}
+            siteConfig={siteConfig}
+            currentStudentName={currentStudentName}
+            onOpenStudentPicker={() => setShowStudentPicker(true)}
+            reviewQuizzes={reviewQuizzes}
+            reviewAttempts={reviewAttempts}
+            reviewLinks={reviewLinks}
           />
         )}
         {activeRoute === 'practice' && (
@@ -536,6 +560,9 @@ export default function App() {
             activities={combinedActivities}
             customLessons={customLessons}
             games={combinedGames}
+            reviewQuizzes={reviewQuizzes}
+            reviewAttempts={reviewAttempts}
+            reviewLinks={reviewLinks}
             onAdjustTeamPoints={handleAdjustTeamPoints}
             onAddStudent={handleAddStudent}
             onAddStudentsBatch={handleAddStudentsBatch}
@@ -552,7 +579,10 @@ export default function App() {
             onAddActivity={addActivityRemote}
             onRemoveActivity={removeActivityRemote}
             onAddSubjectLesson={addSubjectLessonRemote}
+            onUpsertSubjectLesson={upsertSubjectLessonRemote}
             onRemoveSubjectLesson={removeSubjectLessonRemote}
+            onAddReviewLink={addReviewLinkRemote}
+            onRemoveReviewLink={removeReviewLinkRemote}
             onAddGame={handleAddGame}
             onUpdateGame={handleUpdateGame}
             onRemoveGame={handleRemoveGame}
