@@ -1,4 +1,5 @@
 import type { LessonAttachment, LessonAttachmentKind } from '../types/classroom';
+import { compressImageFileToDataUrl } from './imageCompress';
 
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024; // 25 MB
 
@@ -90,6 +91,55 @@ export function getAttachmentKindLabel(kind: LessonAttachmentKind): {
   }
 }
 
+async function uploadLessonImageToCloud(file: File): Promise<LessonAttachment> {
+  const id = `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const sizeLabel = formatAttachmentSize(file.size);
+
+  // Compress image cleanly so it uploads rapidly and fits Firestore media limits
+  const compressedDataUrl = await compressImageFileToDataUrl(file, 1280, 320000);
+
+  // Prefer permanent Firestore-backed media URL (/api/quiz-media/...) so it works on both Vercel & AI Studio
+  // and keeps the subject_lessons document compact even with multiple photos.
+  try {
+    const res = await fetch('/api/teacher/review-quizzes/upload-image', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dataUrl: compressedDataUrl }),
+    });
+    const data = (await res.json().catch(() => null)) as
+      | { ok?: boolean; url?: string }
+      | null;
+    if (res.ok && data?.ok && typeof data.url === 'string' && data.url.startsWith('/api/quiz-media/')) {
+      return {
+        id,
+        name: file.name,
+        kind: 'image',
+        mimeType: 'image/jpeg',
+        sizeLabel,
+        url: data.url,
+      };
+    }
+  } catch {
+    // Fall back to compressed inline Data URL below
+  }
+
+  // Fallback: Firestore-safe compressed Data URL (<= 180 KB)
+  const compactDataUrl =
+    compressedDataUrl.length <= 180_000
+      ? compressedDataUrl
+      : await compressImageFileToDataUrl(file, 900, 175_000);
+
+  return {
+    id,
+    name: file.name,
+    kind: 'image',
+    mimeType: 'image/jpeg',
+    sizeLabel,
+    url: compactDataUrl,
+  };
+}
+
 export async function uploadLessonAttachmentFile(
   file: File
 ): Promise<LessonAttachment> {
@@ -110,6 +160,10 @@ export async function uploadLessonAttachmentFile(
     );
   }
 
+  if (kind === 'image') {
+    return uploadLessonImageToCloud(file);
+  }
+
   const params = new URLSearchParams({
     fileName: file.name,
     mimeType: file.type || DEFAULT_MIME_BY_KIND[kind],
@@ -118,6 +172,7 @@ export async function uploadLessonAttachmentFile(
   const buffer = await file.arrayBuffer();
   const res = await fetch(`/api/lessons/upload-attachment?${params.toString()}`, {
     method: 'POST',
+    credentials: 'include',
     headers: {
       'Content-Type': file.type || DEFAULT_MIME_BY_KIND[kind],
     },
@@ -132,7 +187,7 @@ export async function uploadLessonAttachmentFile(
   if (!res.ok || !payload || !('ok' in payload) || !payload.ok) {
     throw new Error(
       (payload && 'error' in payload && payload.error) ||
-        `Không thể tải lên tệp "${file.name}".`
+        `Không thể tải lên tệp tài liệu "${file.name}". Cô có thể chụp ảnh bài học để tải trực tiếp lên mọi thiết bị nhé!`
     );
   }
 

@@ -13,7 +13,7 @@ export type SubjectId =
   | 'the-duc'
   | 'hdtn';
 
-export type TeamId = 1 | 2 | 3 | 4 | 5 | 6;
+export type TeamId = 1 | 2 | 3 | 4;
 
 export type LessonAttachmentKind = 'image' | 'pdf' | 'docx' | 'doc';
 

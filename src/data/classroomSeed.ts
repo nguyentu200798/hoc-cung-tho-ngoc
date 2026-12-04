@@ -364,12 +364,10 @@ export const SUBJECTS_DATA: SubjectItem[] = [
 export const INITIAL_STUDENTS: StudentRecord[] = [];
 
 export const INITIAL_TEAMS: TeamScore[] = [
-  { teamId: 1, name: 'Nhóm 1', nameEn: 'Group 1', points: 0 },
-  { teamId: 2, name: 'Nhóm 2', nameEn: 'Group 2', points: 0 },
-  { teamId: 3, name: 'Nhóm 3', nameEn: 'Group 3', points: 0 },
-  { teamId: 4, name: 'Nhóm 4', nameEn: 'Group 4', points: 0 },
-  { teamId: 5, name: 'Nhóm 5', nameEn: 'Group 5', points: 0 },
-  { teamId: 6, name: 'Nhóm 6', nameEn: 'Group 6', points: 0 },
+  { teamId: 1, name: 'Tổ 1', nameEn: 'Team 1', points: 0 },
+  { teamId: 2, name: 'Tổ 2', nameEn: 'Team 2', points: 0 },
+  { teamId: 3, name: 'Tổ 3', nameEn: 'Team 3', points: 0 },
+  { teamId: 4, name: 'Tổ 4', nameEn: 'Team 4', points: 0 },
 ];
 
 export const INITIAL_TASKS: WeeklyTask[] = [

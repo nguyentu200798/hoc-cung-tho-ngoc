@@ -9,28 +9,35 @@ import type {
   TeamScore,
 } from '../types/classroom';
 
-export const SIX_TEAM_IDS: TeamId[] = [1, 2, 3, 4, 5, 6];
+export const FOUR_TEAM_IDS: TeamId[] = [1, 2, 3, 4];
 
-export function normalizeSixTeams(incoming: TeamScore[]): TeamScore[] {
+export function normalizeFourTeams(incoming: TeamScore[]): TeamScore[] {
   const byId = new Map<number, TeamScore>();
   for (const t of incoming) {
-    if (t.teamId >= 1 && t.teamId <= 6) {
-      byId.set(t.teamId, t);
+    const idNum = Number(t.teamId);
+    if (idNum >= 1 && idNum <= 4) {
+      byId.set(idNum, t);
     }
   }
-  return SIX_TEAM_IDS.map((teamId) => {
+  return FOUR_TEAM_IDS.map((teamId) => {
     const existing = byId.get(teamId);
     const seed = INITIAL_TEAMS.find((s) => s.teamId === teamId) ?? {
       teamId,
-      name: `Nhóm ${teamId}`,
-      nameEn: `Group ${teamId}`,
+      name: `Tổ ${teamId}`,
+      nameEn: `Team ${teamId}`,
       points: 0,
     };
     if (!existing) return { ...seed };
+    const rawName = (existing.name || '').trim();
+    const rawNameEn = (existing.nameEn || '').trim();
+    const normalizedName =
+      !rawName || /^nh[óo]m\s*\d+$/i.test(rawName) ? seed.name : rawName;
+    const normalizedNameEn =
+      !rawNameEn || /^group\s*\d+$/i.test(rawNameEn) ? seed.nameEn : rawNameEn;
     return {
       teamId,
-      name: existing.name || seed.name,
-      nameEn: existing.nameEn || seed.nameEn,
+      name: normalizedName,
+      nameEn: normalizedNameEn,
       points: Math.max(0, Math.round(Number(existing.points) || 0)),
     };
   });

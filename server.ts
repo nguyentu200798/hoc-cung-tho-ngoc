@@ -295,7 +295,6 @@ async function startServer() {
 
   app.get(
     '/api/teacher/review-quizzes/sample-template',
-    requireTeacherSession,
     async (_req, res) => {
       try {
         const buffer = await buildSampleTemplateXlsxBuffer();

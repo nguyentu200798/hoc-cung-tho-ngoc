@@ -7,32 +7,30 @@ import {
   buildTeacherStudentProgress,
   calculateReviewScore,
   formatDurationVietnamese,
-  normalizeSixTeams,
+  normalizeFourTeams,
   sanitizeExternalHttpUrl,
 } from './reviewQuizEngine';
 
-test('normalizeSixTeams preserves teams 1-4 scores and initializes teams 5-6', () => {
+test('normalizeFourTeams preserves teams 1-4 scores, normalizes legacy names, and excludes extra teams', () => {
   const existing: TeamScore[] = [
-    { teamId: 1, name: 'Tổ 1', nameEn: 'Team 1', points: 45 },
+    { teamId: 1, name: 'Nhóm 1', nameEn: 'Group 1', points: 45 },
     { teamId: 2, name: 'Tổ 2', nameEn: 'Team 2', points: 30 },
-    { teamId: 3, name: 'Tổ 3', nameEn: 'Team 3', points: 25 },
+    { teamId: 3, name: 'Nhóm 3', nameEn: 'Group 3', points: 25 },
     { teamId: 4, name: 'Tổ 4', nameEn: 'Team 4', points: 50 },
+    { teamId: 5 as unknown as TeamScore['teamId'], name: 'Nhóm 5', nameEn: 'Group 5', points: 99 },
+    { teamId: 6 as unknown as TeamScore['teamId'], name: 'Nhóm 6', nameEn: 'Group 6', points: 88 },
   ];
-  const normalized = normalizeSixTeams(existing);
-  assert.equal(normalized.length, 6);
+  const normalized = normalizeFourTeams(existing);
+  assert.equal(normalized.length, 4);
   assert.deepEqual(
-    normalized.map((t) => [t.teamId, t.points]),
+    normalized.map((t) => [t.teamId, t.name, t.nameEn, t.points]),
     [
-      [1, 45],
-      [2, 30],
-      [3, 25],
-      [4, 50],
-      [5, 0],
-      [6, 0],
+      [1, 'Tổ 1', 'Team 1', 45],
+      [2, 'Tổ 2', 'Team 2', 30],
+      [3, 'Tổ 3', 'Team 3', 25],
+      [4, 'Tổ 4', 'Team 4', 50],
     ]
   );
-  assert.equal(normalized[4].name, 'Nhóm 5');
-  assert.equal(normalized[5].name, 'Nhóm 6');
 });
 
 test('sanitizeExternalHttpUrl allows http/https and rejects javascript/data URLs', () => {

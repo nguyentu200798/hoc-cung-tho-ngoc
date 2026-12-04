@@ -64,7 +64,7 @@ import {
   uploadLessonAttachmentFile,
 } from '../utils/lessonAttachments';
 import {
-  normalizeSixTeams,
+  normalizeFourTeams,
   sanitizeExternalHttpUrl,
 } from '../utils/reviewQuizEngine';
 import { parseStudentRosterText } from '../utils/rosterParser';
@@ -275,7 +275,7 @@ export function TeacherView({
     setCfgDraft(siteConfig);
   }, [siteConfig]);
 
-  const sixTeams = useMemo(() => normalizeSixTeams(teams), [teams]);
+  const fourTeams = useMemo(() => normalizeFourTeams(teams), [teams]);
 
   const lessonsForQuestionEditor = useMemo(() => {
     const subj = SUBJECTS_DATA.find((s) => s.id === questionSubjectId);
@@ -1229,8 +1229,8 @@ export function TeacherView({
           {
             id: 'activities' as TeacherTab,
             icon: Users,
-            vi: 'Lớp, 6 Nhóm & Tuần',
-            en: 'Roster, 6 Groups & Awards',
+            vi: 'Lớp, 4 Tổ & Tuần',
+            en: 'Roster, 4 Teams & Awards',
           },
           {
             id: 'subjects' as TeacherTab,
@@ -1823,22 +1823,22 @@ export function TeacherView({
             )}
           </section>
 
-          {/* 5. 6-Group Score Management & Daily Tasks */}
+          {/* 5. 4-Team Score Management & Daily Tasks */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <section className="glass-panel rounded-[1.75rem] p-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-xl font-extrabold text-[#4f1d4b]">
-                  ⭐ Tính điểm thi đua 6 nhóm · 6-Group Points
+                  ⭐ Tính điểm thi đua 4 tổ · 4-Team Points
                 </h2>
-                <span className="rounded-full bg-purple-100 px-3 py-1 text-xs font-extrabold text-[#7d26c9]">
-                  6 Nhóm (Nhóm 1 – Nhóm 6)
+                <span className="text-xs font-extrabold text-[#7d26c9]">
+                  4 Tổ (Tổ 1 – Tổ 4)
                 </span>
               </div>
               <p className="mt-1 text-xs font-semibold text-[#6b4869]">
-                Cộng hoặc trừ điểm nhanh cho từng nhóm; bảng thi đua 6 nhóm ở Hoạt động lớp sẽ tự động cập nhật theo thời gian thực.
+                Cộng hoặc trừ điểm nhanh cho từng tổ; bảng thi đua 4 tổ ở Hoạt động lớp sẽ tự động cập nhật theo thời gian thực.
               </p>
-              <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
-                {sixTeams.map((t) => (
+              <div className="mt-4 grid grid-cols-2 gap-3">
+                {fourTeams.map((t) => (
                   <div key={t.teamId} className="glass-card rounded-2xl p-3.5 text-center">
                     <p className="text-xs font-extrabold text-[#4f1d4b]">
                       {t.name} · {t.nameEn}

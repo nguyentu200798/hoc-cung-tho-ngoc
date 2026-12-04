@@ -79,7 +79,7 @@ import {
   upsertSubjectLessonRemote,
 } from './utils/classroomSync';
 import { loadCustomGames, persistCustomGames } from './utils/gameStorage';
-import { normalizeSixTeams } from './utils/reviewQuizEngine';
+import { normalizeFourTeams } from './utils/reviewQuizEngine';
 import {
   loadActiveStudentName,
   saveActiveStudentName,
@@ -146,7 +146,7 @@ export default function App() {
   const initial = loadClassroomState();
   const [siteConfig, setSiteConfig] = useState<SiteConfig>(DEFAULT_SITE_CONFIG);
   const [quizResults, setQuizResults] = useState<QuizResult[]>(initial.quizResults);
-  const [teams, setTeams] = useState<TeamScore[]>(() => normalizeSixTeams(initial.teams));
+  const [teams, setTeams] = useState<TeamScore[]>(() => normalizeFourTeams(initial.teams));
   const [students, setStudents] = useState<StudentRecord[]>(initial.students);
   const [studentAchievements, setStudentAchievements] = useState<StudentAchievement[]>([]);
   const [weeklyHonors, setWeeklyHonors] = useState<WeeklyHonor[]>([]);
@@ -395,13 +395,13 @@ export default function App() {
   };
 
   const handleAdjustTeamPoints = async (teamId: TeamId, delta: number) => {
-    const normalized = normalizeSixTeams(teams);
+    const normalized = normalizeFourTeams(teams);
     if (isTeacherAuthorized) {
       await saveTeamPointsRemote(normalized, teamId, delta);
       return;
     }
     setTeams((prev) => {
-      const next = normalizeSixTeams(prev).map((t) =>
+      const next = normalizeFourTeams(prev).map((t) =>
         t.teamId === teamId ? { ...t, points: Math.max(0, t.points + delta) } : t
       );
       saveTeams(next);
@@ -532,6 +532,14 @@ export default function App() {
             reviewQuizzes={reviewQuizzes}
             reviewAttempts={reviewAttempts}
             reviewLinks={reviewLinks}
+            isTeacherAuthorized={isTeacherAuthorized}
+            teacherNeedsSetup={teacherNeedsSetup}
+            authError={authError}
+            onTeacherLogin={handlePasswordLogin}
+            onTeacherFirstRunSetup={handleFirstRunSetup}
+            onAddSubjectLesson={addSubjectLessonRemote}
+            onUpsertSubjectLesson={upsertSubjectLessonRemote}
+            onRemoveSubjectLesson={removeSubjectLessonRemote}
           />
         )}
         {activeRoute === 'practice' && (

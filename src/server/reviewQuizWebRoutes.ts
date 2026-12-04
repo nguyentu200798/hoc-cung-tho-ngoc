@@ -130,9 +130,6 @@ export async function handleTeacherCreateQuizWeb(request: Request): Promise<Resp
 }
 
 export async function handleTeacherQuizSlugWeb(request: Request): Promise<Response> {
-  const authErr = await requireTeacherWebSession(request);
-  if (authErr) return authErr;
-
   const url = new URL(request.url);
   const prefix = '/api/teacher/review-quizzes/';
   const tail = url.pathname.startsWith(prefix)
@@ -144,7 +141,7 @@ export async function handleTeacherQuizSlugWeb(request: Request): Promise<Respon
     .filter(Boolean);
   const method = request.method.toUpperCase();
 
-  // GET /api/teacher/review-quizzes/sample-template
+  // GET /api/teacher/review-quizzes/sample-template (non-sensitive static sample workbook)
   if (method === 'GET' && segments.length === 1 && segments[0] === 'sample-template') {
     try {
       const buffer = await buildSampleTemplateXlsxBuffer();
@@ -167,6 +164,9 @@ export async function handleTeacherQuizSlugWeb(request: Request): Promise<Respon
       );
     }
   }
+
+  const authErr = await requireTeacherWebSession(request);
+  if (authErr) return authErr;
 
   // POST /api/teacher/review-quizzes/parse-file
   if (method === 'POST' && segments.length === 1 && segments[0] === 'parse-file') {
@@ -379,7 +379,7 @@ export async function handleTeacherQuizSlugWeb(request: Request): Promise<Respon
         .map((d) => ({
           id: d.id,
           name: String(d.name ?? ''),
-          teamId: Number(d.teamId ?? 1) as StudentRecord['teamId'],
+          teamId: Math.min(4, Math.max(1, Number(d.teamId ?? 1))) as StudentRecord['teamId'],
           bonusStars: Number(d.bonusStars ?? 0),
         }))
         .filter((s) => s.name.length > 0);

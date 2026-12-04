@@ -173,27 +173,29 @@ export function ActivitiesView({
         )}
       </section>
 
-      {/* 3. Team Competition — 6 Groups */}
+      {/* 3. Team Competition — 4 Teams */}
       <section className="glass-panel mt-6 rounded-[1.75rem] p-6 md:p-7">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-xl font-extrabold text-[#4f1d4b]">
-            ⭐ Thi đua 6 nhóm · 6-Group Points
+            ⭐ Thi đua 4 tổ · 4-Team Points
           </h2>
-          <span className="rounded-full bg-white/80 px-3 py-1 text-xs font-extrabold text-[#7d26c9]">
-            6 nhóm thi đua · Lớp 3.17
+          <span className="text-xs font-extrabold text-[#7d26c9]">
+            4 tổ thi đua · Lớp 3.17
           </span>
         </div>
 
         {(() => {
-          const sixTeams = [...teams].sort((a, b) => a.teamId - b.teamId);
-          const maxPts = Math.max(1, ...sixTeams.map((t) => t.points));
-          const rankedIds = [...sixTeams]
+          const fourTeams = [...teams]
+            .filter((t) => t.teamId >= 1 && t.teamId <= 4)
+            .sort((a, b) => a.teamId - b.teamId);
+          const maxPts = Math.max(1, ...fourTeams.map((t) => t.points));
+          const rankedIds = [...fourTeams]
             .sort((a, b) => b.points - a.points || a.teamId - b.teamId)
             .map((t) => t.teamId);
 
           return (
-            <div className="mt-4 grid grid-cols-2 gap-3.5 sm:grid-cols-3">
-              {sixTeams.map((team) => {
+            <div className="mt-4 grid grid-cols-2 gap-3.5 sm:grid-cols-4">
+              {fourTeams.map((team) => {
                 const rankIdx = rankedIds.indexOf(team.teamId);
                 const rankBadge =
                   team.points > 0
@@ -215,7 +217,7 @@ export function ActivitiesView({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1 text-[11px] font-extrabold text-[#7d26c9]">
-                      <span>Nhóm {team.teamId}</span>
+                      <span>Tổ {team.teamId}</span>
                       <span>{rankBadge}</span>
                     </div>
                     <p className="mt-1 text-sm font-extrabold text-[#4f1d4b]">

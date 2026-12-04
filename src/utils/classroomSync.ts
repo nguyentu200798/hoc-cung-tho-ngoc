@@ -37,7 +37,7 @@ import type {
   WeeklyTask,
 } from '../types/classroom';
 import { isValidGameTopic } from './gameCatalog';
-import { normalizeSixTeams, sanitizeExternalHttpUrl } from './reviewQuizEngine';
+import { normalizeFourTeams, sanitizeExternalHttpUrl } from './reviewQuizEngine';
 
 function makeSafeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -126,22 +126,25 @@ export function subscribeTeams(onData: (teams: TeamScore[]) => void): () => void
     query(collection(db, path), where('isPublic', '==', true)),
     (snap) => {
       if (snap.empty) {
-        onData(normalizeSixTeams(INITIAL_TEAMS));
+        onData(normalizeFourTeams(INITIAL_TEAMS));
         return;
       }
       const list: TeamScore[] = snap.docs
         .map((d) => {
           const data = d.data();
-          const idNum = Math.min(6, Math.max(1, Number(data.teamId) || 1)) as TeamId;
+          const rawId = Number(data.teamId) || 0;
+          if (rawId < 1 || rawId > 4) return null;
+          const idNum = rawId as TeamId;
           return {
             teamId: idNum,
-            name: String(data.name || `Nhóm ${idNum}`),
-            nameEn: String(data.nameEn || `Group ${idNum}`),
+            name: String(data.name || `Tổ ${idNum}`),
+            nameEn: String(data.nameEn || `Team ${idNum}`),
             points: Number(data.points) || 0,
           };
         })
+        .filter((item): item is TeamScore => item !== null)
         .sort((a, b) => a.teamId - b.teamId);
-      onData(normalizeSixTeams(list));
+      onData(normalizeFourTeams(list));
     },
     (err) => {
       if (String(err).includes('permission')) {
@@ -158,30 +161,37 @@ export async function saveTeamPointsRemote(
 ): Promise<void> {
   const path = `teams/team-${teamId}`;
   try {
-    const normalized = normalizeSixTeams(teams);
+    const normalized = normalizeFourTeams(teams);
     const existingSnap = await getDocs(
       query(collection(db, 'teams'), where('isPublic', '==', true))
     );
-    const existingIds = new Set<number>(
-      existingSnap.docs.map((d) => Number(d.data().teamId))
-    );
+    const existingIds = new Set<number>();
+    const staleDocs = existingSnap.docs.filter((d) => {
+      const idNum = Number(d.data().teamId);
+      if (idNum >= 1 && idNum <= 4) {
+        existingIds.add(idNum);
+        return false;
+      }
+      return true;
+    });
 
-    if (existingSnap.empty || existingIds.size < 6) {
+    if (existingSnap.empty || existingIds.size < 4 || staleDocs.length > 0) {
       const batch = writeBatch(db);
+      for (const stale of staleDocs) {
+        batch.delete(stale.ref);
+      }
       for (const t of normalized) {
         const currentPoints = t.points;
         const nextPoints =
           t.teamId === teamId ? Math.max(0, Math.min(100000, currentPoints + delta)) : currentPoints;
-        if (t.teamId === teamId || !existingIds.has(t.teamId)) {
-          batch.set(doc(db, 'teams', `team-${t.teamId}`), {
-            isPublic: true,
-            teamId: t.teamId,
-            name: clampStr(t.name, 40, `Nhóm ${t.teamId}`),
-            nameEn: clampStr(t.nameEn, 40, `Group ${t.teamId}`),
-            points: nextPoints,
-            updatedAt: serverTimestamp(),
-          });
-        }
+        batch.set(doc(db, 'teams', `team-${t.teamId}`), {
+          isPublic: true,
+          teamId: t.teamId,
+          name: clampStr(t.name, 40, `Tổ ${t.teamId}`),
+          nameEn: clampStr(t.nameEn, 40, `Team ${t.teamId}`),
+          points: nextPoints,
+          updatedAt: serverTimestamp(),
+        });
       }
       await batch.commit();
       return;
@@ -192,8 +202,8 @@ export async function saveTeamPointsRemote(
     await setDoc(doc(db, 'teams', `team-${teamId}`), {
       isPublic: true,
       teamId: target.teamId,
-      name: clampStr(target.name, 40, `Nhóm ${teamId}`),
-      nameEn: clampStr(target.nameEn, 40, `Group ${teamId}`),
+      name: clampStr(target.name, 40, `Tổ ${teamId}`),
+      nameEn: clampStr(target.nameEn, 40, `Team ${teamId}`),
       points: nextPoints,
       updatedAt: serverTimestamp(),
     });
@@ -217,7 +227,7 @@ export function subscribeStudents(onData: (students: StudentRecord[]) => void): 
       onData(
         docs.map((d) => {
           const data = d.data();
-          const teamNum = Math.min(6, Math.max(1, Number(data.teamId || 1))) as TeamId;
+          const teamNum = Math.min(4, Math.max(1, Number(data.teamId || 1))) as TeamId;
           return {
             id: d.id,
             name: String(data.name),
@@ -246,7 +256,7 @@ export async function addStudentRemote(
     await setDoc(doc(db, 'students', id), {
       isPublic: true,
       name: clampStr(name, 100, 'Học sinh 3.17'),
-      teamId: Math.min(6, Math.max(1, teamId)),
+      teamId: Math.min(4, Math.max(1, teamId)),
       bonusStars: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -973,7 +983,7 @@ export async function addQuizResultRemote(result: QuizResult): Promise<void> {
     await setDoc(doc(db, 'quiz_results', safeId), {
       isPublic: true,
       studentName: clampStr(result.studentName, 100, 'Học sinh'),
-      teamId: Math.min(6, Math.max(1, Math.round(result.teamId))),
+      teamId: Math.min(4, Math.max(1, Math.round(result.teamId))),
       topic: result.topic,
       topicLabel: clampStr(result.topicLabel, 100),
       correctCount: Math.max(0, Math.min(50, result.correctCount)),

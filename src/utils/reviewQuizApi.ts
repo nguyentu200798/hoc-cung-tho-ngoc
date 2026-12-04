@@ -175,23 +175,32 @@ export async function uploadTeacherQuizImage(dataUrl: string): Promise<string> {
   return data.url;
 }
 
-export async function downloadTeacherSampleTemplate(): Promise<void> {
-  const res = await fetch('/api/teacher/review-quizzes/sample-template', {
-    method: 'GET',
-    credentials: 'include',
-  });
-  if (!res.ok) {
-    throw new Error('Không thể tải tệp Excel mẫu.');
-  }
-  const blob = await res.blob();
+function triggerBrowserBlobDownload(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'mau-nhap-cau-hoi-tho-may.xlsx';
+  a.download = fileName;
+  a.rel = 'noopener';
+  a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, 10_000);
+}
+
+export async function downloadTeacherSampleTemplate(): Promise<void> {
+  const { buildSampleTemplateXlsxBytes } = await import('./sampleTemplateXlsx');
+  const bytes = await buildSampleTemplateXlsxBytes();
+  const arrayBuf = bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength
+  ) as ArrayBuffer;
+  const blob = new Blob([arrayBuf], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  triggerBrowserBlobDownload(blob, 'mau-nhap-cau-hoi-tho-may.xlsx');
 }
 
 export async function downloadTeacherQuizExcelReport(
@@ -219,14 +228,7 @@ export async function downloadTeacherQuizExcelReport(
       .replace(/^-+|-+$/g, '')
       .toLowerCase()
       .slice(0, 48) || 'ket-qua-on-tap';
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `ket-qua-${safeName}.xlsx`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  triggerBrowserBlobDownload(blob, `ket-qua-${safeName}.xlsx`);
 }
 
 export async function startStudentReviewQuiz(params: {

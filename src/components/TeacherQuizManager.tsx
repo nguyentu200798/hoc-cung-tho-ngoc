@@ -921,7 +921,19 @@ export function TeacherQuizManager({
 
                 <button
                   type="button"
-                  onClick={() => void downloadTeacherSampleTemplate().catch((err) => onError(err.message))}
+                  onClick={() =>
+                    void downloadTeacherSampleTemplate()
+                      .then(() =>
+                        onToast('Đã tải tệp Excel mẫu (mau-nhap-cau-hoi-tho-may.xlsx)!')
+                      )
+                      .catch((err) =>
+                        onError(
+                          err instanceof Error
+                            ? err.message
+                            : 'Không thể tải tệp Excel mẫu.'
+                        )
+                      )
+                  }
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-100 px-3.5 py-2 text-xs font-extrabold text-emerald-900 hover:bg-emerald-200"
                 >
                   <Download className="h-4 w-4" />

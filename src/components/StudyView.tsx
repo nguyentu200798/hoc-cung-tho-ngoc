@@ -4,10 +4,13 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  ImagePlus,
   Link2,
   Paperclip,
+  Plus,
   RotateCw,
   Sparkles,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -31,6 +34,7 @@ import {
   InlineImageAttachmentCard,
 } from './LessonAttachmentViewer';
 import { OnlineReviewSection } from './OnlineReviewSection';
+import { SubjectQuickUploadModal } from './SubjectQuickUploadModal';
 
 interface StudyViewProps {
   onNavigate: (route: RouteTab) => void;
@@ -43,6 +47,21 @@ interface StudyViewProps {
   reviewQuizzes?: ReviewQuizSummary[];
   reviewAttempts?: ReviewQuizAttempt[];
   reviewLinks?: ReviewAssignmentLink[];
+  isTeacherAuthorized?: boolean;
+  teacherNeedsSetup?: boolean;
+  authError?: string;
+  onTeacherLogin?: (password: string) => Promise<boolean>;
+  onTeacherFirstRunSetup?: (
+    password: string,
+    confirmPassword: string
+  ) => Promise<boolean>;
+  onAddSubjectLesson?: (
+    lesson: Omit<SubjectLesson, 'id' | 'isCustom'> & { subjectId: SubjectId }
+  ) => Promise<void>;
+  onUpsertSubjectLesson?: (
+    lesson: SubjectLesson & { subjectId: SubjectId }
+  ) => Promise<void>;
+  onRemoveSubjectLesson?: (lessonId: string) => Promise<void>;
 }
 
 const SUBJECT_EMOJIS: Record<SubjectId, string> = {
@@ -87,6 +106,14 @@ function SubjectDetail({
   reviewQuizzes,
   reviewAttempts,
   reviewLinks,
+  isTeacherAuthorized,
+  teacherNeedsSetup,
+  authError,
+  onTeacherLogin,
+  onTeacherFirstRunSetup,
+  onAddSubjectLesson,
+  onUpsertSubjectLesson,
+  onRemoveSubjectLesson,
   onBack,
   onStartPractice,
 }: {
@@ -97,15 +124,51 @@ function SubjectDetail({
   reviewQuizzes: ReviewQuizSummary[];
   reviewAttempts: ReviewQuizAttempt[];
   reviewLinks: ReviewAssignmentLink[];
+  isTeacherAuthorized: boolean;
+  teacherNeedsSetup: boolean;
+  authError: string;
+  onTeacherLogin: (password: string) => Promise<boolean>;
+  onTeacherFirstRunSetup: (
+    password: string,
+    confirmPassword: string
+  ) => Promise<boolean>;
+  onAddSubjectLesson?: (
+    lesson: Omit<SubjectLesson, 'id' | 'isCustom'> & { subjectId: SubjectId }
+  ) => Promise<void>;
+  onUpsertSubjectLesson?: (
+    lesson: SubjectLesson & { subjectId: SubjectId }
+  ) => Promise<void>;
+  onRemoveSubjectLesson?: (lessonId: string) => Promise<void>;
   onBack: () => void;
   onStartPractice: () => void;
 }) {
   const [subTab, setSubTab] = useState<'lessons' | 'review'>('lessons');
   const [flippedMap, setFlippedMap] = useState<Record<string, boolean>>({});
   const [lightboxImage, setLightboxImage] = useState<LessonAttachment | null>(null);
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [uploadTargetLesson, setUploadTargetLesson] = useState<SubjectLesson | null>(null);
+  const [uploadToast, setUploadToast] = useState('');
+  const [confirmDeleteLessonId, setConfirmDeleteLessonId] = useState<string | null>(null);
 
   const toggleCard = (key: string) => {
     setFlippedMap((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const openNewLessonUpload = () => {
+    setUploadTargetLesson(null);
+    setUploadModalOpen(true);
+  };
+
+  const openAppendPhotosUpload = (lesson: SubjectLesson) => {
+    setUploadTargetLesson(lesson);
+    setUploadModalOpen(true);
+  };
+
+  const handleSavedToast = (msg: string) => {
+    setUploadToast(msg);
+    setTimeout(() => {
+      setUploadToast((curr) => (curr === msg ? '' : curr));
+    }, 4500);
   };
 
   const publishedQuizCount = reviewQuizzes.filter(
@@ -162,44 +225,77 @@ function SubjectDetail({
         )}
       </div>
 
-      {/* Subject Mode Switcher: Bài học đã học vs Ôn tập trực tuyến */}
-      <div
-        role="tablist"
-        aria-label="Chọn chế độ học hoặc ôn tập"
-        className="mt-5 inline-flex w-full flex-wrap gap-2 rounded-2xl bg-white/65 p-1.5 shadow-xs backdrop-blur-sm sm:w-auto"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'lessons'}
-          onClick={() => setSubTab('lessons')}
-          className={`inline-flex min-h-[42px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-extrabold transition-all sm:flex-initial sm:text-sm ${
-            subTab === 'lessons'
-              ? 'bg-gradient-to-r from-[#8b2cf5] to-[#e040fb] text-white shadow-sm'
-              : 'text-[#5b2358] hover:bg-white/80'
-          }`}
+      {/* Subject Mode Switcher + Teacher "+" Quick Upload Button */}
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+        <div
+          role="tablist"
+          aria-label="Chọn chế độ học hoặc ôn tập"
+          className="inline-flex w-full flex-wrap gap-2 rounded-2xl bg-white/65 p-1.5 shadow-xs backdrop-blur-sm sm:w-auto"
         >
-          <BookOpen className="h-4 w-4" />
-          <span>Bài học đã học ({subject.lessons.length})</span>
-        </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'lessons'}
+            onClick={() => setSubTab('lessons')}
+            className={`inline-flex min-h-[42px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-extrabold whitespace-nowrap transition-all sm:flex-initial sm:text-sm ${
+              subTab === 'lessons'
+                ? 'bg-gradient-to-r from-[#8b2cf5] to-[#e040fb] text-white shadow-sm'
+                : 'text-[#5b2358] hover:bg-white/80'
+            }`}
+          >
+            <BookOpen className="h-4 w-4" />
+            <span>Bài học đã học ({subject.lessons.length})</span>
+          </button>
 
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'review'}
-          onClick={() => setSubTab('review')}
-          className={`inline-flex min-h-[42px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-extrabold transition-all sm:flex-initial sm:text-sm ${
-            subTab === 'review'
-              ? 'bg-gradient-to-r from-[#8b2cf5] to-[#e040fb] text-white shadow-sm'
-              : 'text-[#5b2358] hover:bg-white/80'
-          }`}
-        >
-          <Sparkles className="h-4 w-4" />
-          <span>
-            Ôn tập trực tuyến{reviewTotalCount > 0 ? ` (${reviewTotalCount})` : ''}
-          </span>
-        </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'review'}
+            onClick={() => setSubTab('review')}
+            className={`inline-flex min-h-[42px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-extrabold whitespace-nowrap transition-all sm:flex-initial sm:text-sm ${
+              subTab === 'review'
+                ? 'bg-gradient-to-r from-[#8b2cf5] to-[#e040fb] text-white shadow-sm'
+                : 'text-[#5b2358] hover:bg-white/80'
+            }`}
+          >
+            <Sparkles className="h-4 w-4" />
+            <span>
+              Ôn tập trực tuyến{reviewTotalCount > 0 ? ` (${reviewTotalCount})` : ''}
+            </span>
+          </button>
+        </div>
+
+        {onAddSubjectLesson && (
+          <button
+            type="button"
+            onClick={openNewLessonUpload}
+            aria-label={`Thêm bài học hoặc hình ảnh vào môn ${subject.name}`}
+            className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-2xl bg-emerald-600 px-4 py-2.5 text-sm font-extrabold text-white shadow-md whitespace-nowrap transition-all hover:-translate-y-0.5 hover:bg-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+          >
+            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-white/20">
+              <Plus className="h-4 w-4 stroke-[2.75]" />
+            </span>
+            <span>Đăng bài / Hình ảnh</span>
+          </button>
+        )}
       </div>
+
+      {uploadToast && (
+        <div
+          role="status"
+          className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/95 px-4 py-3 text-sm font-extrabold text-emerald-900 shadow-xs"
+        >
+          <span>{uploadToast}</span>
+          <button
+            type="button"
+            onClick={() => setUploadToast('')}
+            aria-label="Đóng thông báo"
+            className="rounded-lg p-1 text-emerald-700 hover:bg-emerald-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {subTab === 'review' ? (
         <OnlineReviewSection
@@ -309,16 +405,71 @@ function SubjectDetail({
                 key={lesson.id}
                 className="glass-panel rounded-3xl p-4 sm:p-6 md:p-7"
               >
-                <div className="flex items-start gap-3">
-                  <BookOpen className="mt-1 h-5 w-5 shrink-0 text-[#7d26c9]" />
-                  <div className="min-w-0">
-                    <h2 className="font-display text-lg font-extrabold text-[#4f1d4b] sm:text-xl">
-                      {lesson.title}
-                    </h2>
-                    <p className="text-xs font-extrabold text-[#7d26c9]">{lesson.titleEn}</p>
-                    <p className="mt-1.5 text-sm font-bold text-[#4f1d4b]">{lesson.summary}</p>
-                    <p className="text-xs font-semibold text-[#6b4869]">{lesson.summaryEn}</p>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex min-w-0 flex-1 items-start gap-3">
+                    <BookOpen className="mt-1 h-5 w-5 shrink-0 text-[#7d26c9]" />
+                    <div className="min-w-0">
+                      <h2 className="font-display text-lg font-extrabold text-[#4f1d4b] sm:text-xl">
+                        {lesson.title}
+                      </h2>
+                      {lesson.titleEn && lesson.titleEn !== lesson.title && (
+                        <p className="text-xs font-extrabold text-[#7d26c9]">{lesson.titleEn}</p>
+                      )}
+                      <p className="mt-1.5 text-sm font-bold text-[#4f1d4b]">{lesson.summary}</p>
+                      {lesson.summaryEn && (
+                        <p className="text-xs font-semibold text-[#6b4869]">{lesson.summaryEn}</p>
+                      )}
+                    </div>
                   </div>
+
+                  {onUpsertSubjectLesson && (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openAppendPhotosUpload(lesson)}
+                        aria-label={`Thêm hình ảnh vào bài ${lesson.title}`}
+                        className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-purple-100/90 px-3 py-1.5 text-xs font-extrabold text-[#5b2358] whitespace-nowrap transition-colors hover:bg-purple-200"
+                      >
+                        <ImagePlus className="h-3.5 w-3.5" />
+                        <span>+ Thêm ảnh</span>
+                      </button>
+
+                      {isTeacherAuthorized && lesson.isCustom && onRemoveSubjectLesson && (
+                        confirmDeleteLessonId === lesson.id ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteLessonId(null);
+                                void onRemoveSubjectLesson(lesson.id).then(() =>
+                                  handleSavedToast(`Đã xóa bài học "${lesson.title}".`)
+                                );
+                              }}
+                              className="min-h-[38px] cursor-pointer rounded-xl bg-rose-600 px-2.5 py-1 text-xs font-extrabold text-white hover:bg-rose-700"
+                            >
+                              Xóa
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteLessonId(null)}
+                              className="min-h-[38px] cursor-pointer rounded-xl bg-white px-2.5 py-1 text-xs font-bold text-[#5b2358] hover:bg-purple-50"
+                            >
+                              Hủy
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteLessonId(lesson.id)}
+                            aria-label={`Xóa bài học ${lesson.title}`}
+                            className="flex h-[38px] w-[38px] cursor-pointer items-center justify-center rounded-xl bg-rose-50 text-rose-700 transition-colors hover:bg-rose-100"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {lesson.keyPoints.length > 0 && (
@@ -454,6 +605,25 @@ function SubjectDetail({
           </div>
         </div>
       )}
+      {/* Teacher Quick Upload Modal inside Subject */}
+      {uploadModalOpen && onAddSubjectLesson && onUpsertSubjectLesson && (
+        <SubjectQuickUploadModal
+          subject={subject}
+          targetLesson={uploadTargetLesson}
+          isTeacherAuthorized={isTeacherAuthorized}
+          teacherNeedsSetup={teacherNeedsSetup}
+          authError={authError}
+          onTeacherLogin={onTeacherLogin}
+          onTeacherFirstRunSetup={onTeacherFirstRunSetup}
+          onAddSubjectLesson={onAddSubjectLesson}
+          onUpsertSubjectLesson={onUpsertSubjectLesson}
+          onClose={() => {
+            setUploadModalOpen(false);
+            setUploadTargetLesson(null);
+          }}
+          onSaved={handleSavedToast}
+        />
+      )}
     </div>
   );
 }
@@ -469,6 +639,14 @@ export function StudyView({
   reviewQuizzes = [],
   reviewAttempts = [],
   reviewLinks = [],
+  isTeacherAuthorized = false,
+  teacherNeedsSetup = false,
+  authError = '',
+  onTeacherLogin = async () => false,
+  onTeacherFirstRunSetup = async () => false,
+  onAddSubjectLesson,
+  onUpsertSubjectLesson,
+  onRemoveSubjectLesson,
 }: StudyViewProps) {
   const mergedSubjects = SUBJECTS_DATA.map((subj) => {
     const remoteForSubj = customLessons.filter((l) => l.subjectId === subj.id);
@@ -490,6 +668,14 @@ export function StudyView({
         reviewQuizzes={reviewQuizzes}
         reviewAttempts={reviewAttempts}
         reviewLinks={reviewLinks}
+        isTeacherAuthorized={isTeacherAuthorized}
+        teacherNeedsSetup={teacherNeedsSetup}
+        authError={authError}
+        onTeacherLogin={onTeacherLogin}
+        onTeacherFirstRunSetup={onTeacherFirstRunSetup}
+        onAddSubjectLesson={onAddSubjectLesson}
+        onUpsertSubjectLesson={onUpsertSubjectLesson}
+        onRemoveSubjectLesson={onRemoveSubjectLesson}
         onBack={() => onSelectSubject(null)}
         onStartPractice={() => onNavigate('practice')}
       />
