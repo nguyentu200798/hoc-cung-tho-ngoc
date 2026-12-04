@@ -708,6 +708,31 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Creation server timestamp." }
       },
       "required": ["isPublic", "mimeType", "dataUrl", "createdAt"]
+    },
+    "TeacherAuth": {
+      "title": "TeacherAuth",
+      "description": "Server-managed salted scrypt hash of the teacher portal password (single doc id: main).",
+      "type": "object",
+      "properties": {
+        "passwordHash": {
+          "type": "string",
+          "maxLength": 260,
+          "description": "Salted scrypt password digest (scrypt$saltHex$hashHex)."
+        },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Initial setup server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last password update server timestamp." }
+      },
+      "required": ["passwordHash", "createdAt", "updatedAt"]
+    },
+    "TeacherSession": {
+      "title": "TeacherSession",
+      "description": "Server-side hashed teacher session token record (doc id is SHA-256 hex of opaque session token).",
+      "type": "object",
+      "properties": {
+        "expiresAt": { "type": "integer", "description": "Session expiration epoch timestamp in milliseconds." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation server timestamp." }
+      },
+      "required": ["expiresAt", "createdAt"]
     }
   },
   "firestore": {
@@ -770,6 +795,14 @@
     "/review_quiz_media/{mediaId}": {
       "schema": { "$ref": "#/entities/ReviewQuizMedia" },
       "description": "Immutable image assets for quiz questions and A/B/C/D options."
+    },
+    "/teacher_auth/{docId}": {
+      "schema": { "$ref": "#/entities/TeacherAuth" },
+      "description": "Server-managed teacher password scrypt hash document (id: main)."
+    },
+    "/teacher_sessions/{tokenHash}": {
+      "schema": { "$ref": "#/entities/TeacherSession" },
+      "description": "Server-side hashed teacher session tokens for serverless and multi-instance persistence."
     }
   }
 }

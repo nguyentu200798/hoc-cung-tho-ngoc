@@ -13,7 +13,7 @@ import type {
   SanitizedQuizQuestion,
   StudentRecord,
   SubjectId,
-} from '../types/classroom.ts';
+} from '../types/classroom.js';
 import {
   parseBulkQuizText,
   parseCsvToRows,
@@ -21,16 +21,16 @@ import {
   sanitizeQuizImageUrl,
   type BulkParseDefaults,
   type BulkParseResult,
-} from '../utils/quizImportParser.ts';
+} from '../utils/quizImportParser.js';
 import {
   BADGE_META,
   buildMostMissedQuestionStats,
   buildTeacherStudentProgress,
   calculateReviewScore,
   formatDurationVietnamese,
-} from '../utils/reviewQuizEngine.ts';
-import { resolveSessionSecret } from './teacherAuth.ts';
-import { buildXlsxBuffer, parseXlsxFirstSheetRows } from './xlsxCodec.ts';
+} from '../utils/reviewQuizEngine.js';
+import { resolveSessionSecret } from './teacherAuth.js';
+import { buildXlsxBuffer, parseXlsxFirstSheetRows } from './xlsxCodec.js';
 
 const VALID_SUBJECT_IDS = new Set<SubjectId>([
   'toan',

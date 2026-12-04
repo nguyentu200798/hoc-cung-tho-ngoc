@@ -17,6 +17,7 @@ import {
   checkTeacherSession,
   loginTeacherWithPassword,
   logoutTeacherSession,
+  setupTeacherPassword,
 } from './utils/teacherSession';
 import type {
   ActivityMemory,
@@ -139,6 +140,7 @@ export default function App() {
   // Teacher Portal Session (password verified via server HttpOnly session cookie)
   const [authReady, setAuthReady] = useState(false);
   const [isTeacherAuthorized, setIsTeacherAuthorized] = useState(false);
+  const [teacherNeedsSetup, setTeacherNeedsSetup] = useState(false);
   const [authError, setAuthError] = useState('');
 
   const initial = loadClassroomState();
@@ -159,9 +161,10 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    void checkTeacherSession().then((authenticated) => {
+    void checkTeacherSession().then(({ authenticated, needsSetup }) => {
       if (!active) return;
       setIsTeacherAuthorized(authenticated);
+      setTeacherNeedsSetup(needsSetup);
       setAuthReady(true);
     });
     return () => {
@@ -281,10 +284,34 @@ export default function App() {
     const res = await loginTeacherWithPassword(password);
     if (res.ok && res.authenticated) {
       setIsTeacherAuthorized(true);
+      setTeacherNeedsSetup(false);
       return true;
+    }
+    if (res.needsSetup) {
+      setTeacherNeedsSetup(true);
     }
     setAuthError(
       res.error || 'Mật khẩu chưa đúng. Vui lòng kiểm tra lại và thử lại.'
+    );
+    return false;
+  };
+
+  const handleFirstRunSetup = async (
+    password: string,
+    confirmPassword: string
+  ): Promise<boolean> => {
+    setAuthError('');
+    const res = await setupTeacherPassword(password, confirmPassword);
+    if (res.ok && res.authenticated) {
+      setIsTeacherAuthorized(true);
+      setTeacherNeedsSetup(false);
+      return true;
+    }
+    if (res.needsSetup === false) {
+      setTeacherNeedsSetup(false);
+    }
+    setAuthError(
+      res.error || 'Không thể lưu mật khẩu giáo viên. Vui lòng thử lại.'
     );
     return false;
   };
@@ -546,8 +573,10 @@ export default function App() {
           <TeacherView
             authReady={authReady}
             isAuthorized={isTeacherAuthorized}
+            needsPasswordSetup={teacherNeedsSetup}
             authError={authError}
             onPasswordLogin={handlePasswordLogin}
+            onFirstRunSetup={handleFirstRunSetup}
             onLogout={handleLogout}
             siteConfig={siteConfig}
             onSaveSiteConfig={saveSiteConfigRemote}

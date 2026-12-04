@@ -11,8 +11,14 @@ let cachedConfig: FirebaseAppletConfig | null = null;
 
 function loadFirebaseConfig(): FirebaseAppletConfig {
   if (cachedConfig) return cachedConfig;
-  const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
-  const raw = fs.readFileSync(configPath, 'utf8');
+  let raw = '';
+  try {
+    const moduleConfigUrl = new URL('../../firebase-applet-config.json', import.meta.url);
+    raw = fs.readFileSync(moduleConfigUrl, 'utf8');
+  } catch {
+    const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
+    raw = fs.readFileSync(configPath, 'utf8');
+  }
   const parsed = JSON.parse(raw) as Partial<FirebaseAppletConfig>;
   if (!parsed.projectId || !parsed.apiKey || !parsed.firestoreDatabaseId) {
     throw new Error('Thiếu cấu hình firebase-applet-config.json.');
@@ -211,6 +217,7 @@ export interface FirestoreCommitWrite {
   docId: string;
   data?: Record<string, unknown>;
   serverTimestampFields?: string[];
+  createOnly?: boolean;
 }
 
 export async function commitFirestoreWrites(
@@ -236,6 +243,10 @@ export async function commitFirestoreWrites(
         fields,
       },
     };
+
+    if (w.createOnly) {
+      writeObj.currentDocument = { exists: false };
+    }
 
     if (w.type === 'patch') {
       writeObj.updateMask = {

@@ -76,8 +76,10 @@ type TeacherTab = 'activities' | 'subjects' | 'review' | 'games' | 'page';
 interface TeacherViewProps {
   authReady: boolean;
   isAuthorized: boolean;
+  needsPasswordSetup: boolean;
   authError: string;
   onPasswordLogin: (password: string) => Promise<boolean>;
+  onFirstRunSetup: (password: string, confirmPassword: string) => Promise<boolean>;
   onLogout: () => Promise<void>;
   siteConfig: SiteConfig;
   onSaveSiteConfig: (cfg: SiteConfig) => Promise<void>;
@@ -132,8 +134,10 @@ interface TeacherViewProps {
 export function TeacherView({
   authReady,
   isAuthorized,
+  needsPasswordSetup,
   authError,
   onPasswordLogin,
+  onFirstRunSetup,
   onLogout,
   siteConfig,
   onSaveSiteConfig,
@@ -180,6 +184,7 @@ export function TeacherView({
   const [actionError, setActionError] = useState('');
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
   // Whole-class Roster states (Upload file OR Copy-paste into textarea OR quick single add)
@@ -306,6 +311,22 @@ export function TeacherView({
       const ok = await onPasswordLogin(passwordInput);
       if (ok) {
         setPasswordInput('');
+        setConfirmPasswordInput('');
+        setShowPassword(false);
+      }
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleFirstRunSetupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSigningIn(true);
+    try {
+      const ok = await onFirstRunSetup(passwordInput, confirmPasswordInput);
+      if (ok) {
+        setPasswordInput('');
+        setConfirmPasswordInput('');
         setShowPassword(false);
       }
     } finally {
@@ -325,6 +346,132 @@ export function TeacherView({
             Checking teacher authentication status...
           </p>
         </div>
+      </div>
+    );
+  }
+
+  if (!isAuthorized && needsPasswordSetup) {
+    return (
+      <div className="mx-auto max-w-[780px] px-5 pt-10 pb-16 md:px-8">
+        <section className="glass-panel rounded-[2rem] p-7 md:p-10">
+          <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
+            <img
+              src={ASSETS.btnKeHoach}
+              alt="Kế hoạch & Sự kiện - Plans & Events"
+              referrerPolicy="no-referrer"
+              className="sticker-shadow h-20 w-auto object-contain"
+            />
+            <div>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-extrabold text-emerald-800">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>Cổng Giáo Viên · Thiết lập lần đầu</span>
+              </span>
+              <h1 className="font-display mt-2 text-3xl font-extrabold text-[#4f1d4b]">
+                Tạo mật khẩu giáo viên
+              </h1>
+              <p className="text-sm font-extrabold text-[#7d26c9]">
+                First-Time Teacher Password Setup · Class 3.17
+              </p>
+            </div>
+          </div>
+
+          <p className="mt-5 text-base font-bold text-[#4f1d4b]">
+            Trang web chưa có mật khẩu giáo viên. Cô hãy đặt mật khẩu mong muốn (tối thiểu 4 ký tự) ngay bên dưới — mật khẩu sẽ được mã hóa an toàn và đồng bộ cho toàn bộ trang web để cô quản lý lớp, tạo đề ôn tập và đăng bài học.
+          </p>
+          <p className="mt-1 text-xs font-semibold text-[#6b4869]">
+            Set your teacher password once (at least 4 characters). It is securely hashed and synced across devices.
+          </p>
+
+          <form onSubmit={(e) => void handleFirstRunSetupSubmit(e)} className="mt-6 space-y-4">
+            <div>
+              <label
+                htmlFor="teacher-setup-password-input"
+                className="mb-1.5 block text-xs font-extrabold text-[#4f1d4b]"
+              >
+                Mật khẩu giáo viên mới (tối thiểu 4 ký tự) / New Teacher Password
+              </label>
+              <div className="relative">
+                <input
+                  id="teacher-setup-password-input"
+                  type={showPassword ? 'text' : 'password'}
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  placeholder="Nhập mật khẩu cô muốn dùng..."
+                  autoComplete="new-password"
+                  className="w-full rounded-2xl border border-purple-200 bg-white/95 py-3 pr-12 pl-4 text-base font-bold text-[#4f1d4b] shadow-xs transition-colors placeholder:font-semibold placeholder:text-purple-300 focus:border-purple-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={
+                    showPassword
+                      ? 'Ẩn mật khẩu / Hide password'
+                      : 'Hiện mật khẩu / Show password'
+                  }
+                  className="absolute top-1/2 right-3 -translate-y-1/2 rounded-xl p-1.5 text-[#7d26c9] transition-colors hover:bg-purple-50"
+                >
+                  {showPassword ? (
+                    <EyeOff className="h-5 w-5" />
+                  ) : (
+                    <Eye className="h-5 w-5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="teacher-setup-confirm-input"
+                className="mb-1.5 block text-xs font-extrabold text-[#4f1d4b]"
+              >
+                Nhập lại mật khẩu để xác nhận / Confirm Password
+              </label>
+              <input
+                id="teacher-setup-confirm-input"
+                type={showPassword ? 'text' : 'password'}
+                value={confirmPasswordInput}
+                onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                placeholder="Nhập lại đúng mật khẩu vừa tạo..."
+                autoComplete="new-password"
+                className="w-full rounded-2xl border border-purple-200 bg-white/95 px-4 py-3 text-base font-bold text-[#4f1d4b] shadow-xs transition-colors placeholder:font-semibold placeholder:text-purple-300 focus:border-purple-500 focus:outline-none"
+              />
+            </div>
+
+            {authError && (
+              <div
+                role="alert"
+                className="rounded-2xl border border-rose-200 bg-rose-50/95 px-4 py-3 text-sm font-bold text-rose-800"
+              >
+                {authError}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <button
+                type="submit"
+                disabled={isSigningIn}
+                className="btn-violet cursor-pointer rounded-2xl px-7 py-3 text-center leading-tight transition-all disabled:opacity-60"
+              >
+                <span className="block text-sm font-extrabold">
+                  {isSigningIn
+                    ? 'Đang lưu mật khẩu...'
+                    : 'Lưu mật khẩu & Mở chế độ giáo viên →'}
+                </span>
+                <span className="block text-[11px] font-bold opacity-90">
+                  Save Password &amp; Enter Teacher Mode
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigate('home')}
+                className="cursor-pointer rounded-2xl bg-white/85 px-5 py-3 text-sm font-bold text-[#5b2358] hover:bg-white"
+              >
+                Về trang chủ / Homepage
+              </button>
+            </div>
+          </form>
+        </section>
       </div>
     );
   }

@@ -1,12 +1,26 @@
 import crypto from 'node:crypto';
+import {
+  commitFirestoreWrites,
+  getFirestoreDoc,
+} from './firestoreRest.js';
 
 export const TEACHER_SESSION_COOKIE_NAME = 'tho_may_teacher_session';
 export const TEACHER_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const TEACHER_SESSION_TTL_SEC = Math.floor(TEACHER_SESSION_TTL_MS / 1000);
+export const MIN_TEACHER_PASSWORD_LENGTH = 4;
 
-// Precomputed SHA-256 hex digest of the teacher portal password
-const DEFAULT_TEACHER_PASSWORD_SHA256 =
-  'bcf096e12ced0ad8a31129eb160904e4ef464c9c6622ca153c8dc0a9b2b9d26c';
+const SCRYPT_KEY_LEN = 64;
+const OPAQUE_TOKEN_PREFIX = 'ts.';
+const RUNTIME_FALLBACK_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+
+const opaqueSessionCache = new Map<string, number>();
+
+function rememberOpaqueSession(tokenHash: string, expiresAt: number): void {
+  if (opaqueSessionCache.size > 500) {
+    opaqueSessionCache.clear();
+  }
+  opaqueSessionCache.set(tokenHash, expiresAt);
+}
 
 /** Thrown when a deployed environment is missing required teacher auth settings. */
 export class TeacherAuthConfigError extends Error {
@@ -16,25 +30,54 @@ export class TeacherAuthConfigError extends Error {
   }
 }
 
-// On Vercel, never fall back to the built-in defaults: they are visible in the repo,
-// so the password would be public and session cookies could be forged.
-function requiresExplicitConfig(): boolean {
-  return Boolean(process.env.VERCEL);
-}
-
 function sha256Buffer(value: string): Buffer {
   return crypto.createHash('sha256').update(value, 'utf8').digest();
 }
 
-export function resolveExpectedPasswordDigest(overridePassword?: string): Buffer {
-  const custom = (overridePassword ?? process.env.TEACHER_PASSWORD ?? '').trim();
-  if (custom.length > 0) {
-    return sha256Buffer(custom);
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+export function hashTeacherPassword(password: string): string {
+  const cleaned = password.trim();
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(cleaned, salt, SCRYPT_KEY_LEN).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function verifyScryptPasswordHash(
+  submittedPassword: string,
+  storedHash: string
+): boolean {
+  if (typeof submittedPassword !== 'string' || typeof storedHash !== 'string') {
+    return false;
   }
-  if (requiresExplicitConfig()) {
-    throw new TeacherAuthConfigError('TEACHER_PASSWORD environment variable is not set.');
+  const cleaned = submittedPassword.trim();
+  if (!cleaned) return false;
+
+  const parts = storedHash.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, saltHex, hashHex] = parts;
+  if (!/^[a-f0-9]{32,64}$/.test(saltHex) || !/^[a-f0-9]{64,128}$/.test(hashHex)) {
+    return false;
   }
-  return Buffer.from(DEFAULT_TEACHER_PASSWORD_SHA256, 'hex');
+
+  try {
+    const expectedBuf = Buffer.from(hashHex, 'hex');
+    const derivedBuf = crypto.scryptSync(cleaned, saltHex, expectedBuf.length);
+    if (derivedBuf.length !== expectedBuf.length) return false;
+    return crypto.timingSafeEqual(derivedBuf, expectedBuf);
+  } catch {
+    return false;
+  }
+}
+
+export function hasConfiguredEnvPassword(overridePassword?: string): boolean {
+  return (overridePassword ?? process.env.TEACHER_PASSWORD ?? '').trim().length > 0;
+}
+
+export function hasConfiguredEnvSessionSecret(overrideSecret?: string): boolean {
+  return (overrideSecret ?? process.env.TEACHER_SESSION_SECRET ?? '').trim().length >= 16;
 }
 
 export function verifyTeacherPassword(
@@ -45,11 +88,11 @@ export function verifyTeacherPassword(
   const cleaned = submittedPassword.trim();
   if (!cleaned) return false;
 
+  const expected = (overridePassword ?? process.env.TEACHER_PASSWORD ?? '').trim();
+  if (!expected) return false;
+
   const candidateDigest = sha256Buffer(cleaned);
-  const expectedDigest = resolveExpectedPasswordDigest(overridePassword);
-  if (candidateDigest.length !== expectedDigest.length) {
-    return false;
-  }
+  const expectedDigest = sha256Buffer(expected);
   return crypto.timingSafeEqual(candidateDigest, expectedDigest);
 }
 
@@ -58,15 +101,7 @@ export function resolveSessionSecret(overrideSecret?: string): string {
   if (configured.length >= 16) {
     return configured;
   }
-  if (requiresExplicitConfig()) {
-    throw new TeacherAuthConfigError(
-      'TEACHER_SESSION_SECRET environment variable must be set (at least 16 characters).'
-    );
-  }
-  return crypto
-    .createHash('sha256')
-    .update(`tho-may-3-17-session:${DEFAULT_TEACHER_PASSWORD_SHA256}`)
-    .digest('hex');
+  return RUNTIME_FALLBACK_SESSION_SECRET;
 }
 
 interface TeacherSessionPayload {
@@ -102,6 +137,7 @@ export function verifyTeacherSessionToken(
   secret = resolveSessionSecret()
 ): boolean {
   if (!token || typeof token !== 'string') return false;
+  if (token.startsWith(OPAQUE_TOKEN_PREFIX)) return false;
   const dotIdx = token.indexOf('.');
   if (dotIdx <= 0) return false;
 
@@ -131,6 +167,194 @@ export function verifyTeacherSessionToken(
   }
 }
 
+export interface TeacherAuthStatus {
+  configured: boolean;
+  source: 'env' | 'firestore' | 'none';
+}
+
+export interface TeacherAuthStore {
+  getPasswordHash: () => Promise<string | null>;
+  claimPasswordHash: (passwordHash: string) => Promise<void>;
+  saveSessionHash: (tokenHash: string, expiresAt: number) => Promise<void>;
+  getSessionExpiresAt: (tokenHash: string) => Promise<number | null>;
+  deleteSessionHash: (tokenHash: string) => Promise<void>;
+}
+
+const firestoreTeacherAuthStore: TeacherAuthStore = {
+  async getPasswordHash() {
+    const doc = await getFirestoreDoc<{ passwordHash?: unknown }>('teacher_auth', 'main');
+    return typeof doc?.passwordHash === 'string' && doc.passwordHash.startsWith('scrypt$')
+      ? doc.passwordHash
+      : null;
+  },
+  async claimPasswordHash(passwordHash: string) {
+    await commitFirestoreWrites([
+      {
+        type: 'set',
+        collectionId: 'teacher_auth',
+        docId: 'main',
+        data: { passwordHash },
+        serverTimestampFields: ['createdAt', 'updatedAt'],
+        createOnly: true,
+      },
+    ]);
+  },
+  async saveSessionHash(tokenHash: string, expiresAt: number) {
+    await commitFirestoreWrites([
+      {
+        type: 'set',
+        collectionId: 'teacher_sessions',
+        docId: tokenHash,
+        data: { expiresAt: Math.floor(expiresAt) },
+        serverTimestampFields: ['createdAt'],
+      },
+    ]);
+  },
+  async getSessionExpiresAt(tokenHash: string) {
+    const doc = await getFirestoreDoc<{ expiresAt?: unknown }>('teacher_sessions', tokenHash);
+    return typeof doc?.expiresAt === 'number' && Number.isFinite(doc.expiresAt)
+      ? doc.expiresAt
+      : null;
+  },
+  async deleteSessionHash(tokenHash: string) {
+    await commitFirestoreWrites([
+      {
+        type: 'delete',
+        collectionId: 'teacher_sessions',
+        docId: tokenHash,
+      },
+    ]);
+  },
+};
+
+export async function getTeacherAuthStatus(
+  store: TeacherAuthStore = firestoreTeacherAuthStore
+): Promise<TeacherAuthStatus> {
+  if (hasConfiguredEnvPassword()) {
+    return { configured: true, source: 'env' };
+  }
+  const storedHash = await store.getPasswordHash();
+  if (storedHash) {
+    return { configured: true, source: 'firestore' };
+  }
+  return { configured: false, source: 'none' };
+}
+
+export async function verifySubmittedTeacherPassword(
+  submittedPassword: string,
+  store: TeacherAuthStore = firestoreTeacherAuthStore
+): Promise<{ valid: boolean; needsSetup: boolean }> {
+  if (hasConfiguredEnvPassword()) {
+    return {
+      valid: verifyTeacherPassword(submittedPassword),
+      needsSetup: false,
+    };
+  }
+  const storedHash = await store.getPasswordHash();
+  if (!storedHash) {
+    return { valid: false, needsSetup: true };
+  }
+  return {
+    valid: verifyScryptPasswordHash(submittedPassword, storedHash),
+    needsSetup: false,
+  };
+}
+
+export async function claimFirstRunTeacherPassword(
+  chosenPassword: string,
+  store: TeacherAuthStore = firestoreTeacherAuthStore
+): Promise<{ ok: true } | { ok: false; reason: 'invalid' | 'already_configured' }> {
+  const cleaned = typeof chosenPassword === 'string' ? chosenPassword.trim() : '';
+  if (cleaned.length < MIN_TEACHER_PASSWORD_LENGTH || cleaned.length > 100) {
+    return { ok: false, reason: 'invalid' };
+  }
+  if (hasConfiguredEnvPassword()) {
+    return { ok: false, reason: 'already_configured' };
+  }
+  const existing = await store.getPasswordHash();
+  if (existing) {
+    return { ok: false, reason: 'already_configured' };
+  }
+  const passwordHash = hashTeacherPassword(cleaned);
+  try {
+    await store.claimPasswordHash(passwordHash);
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.includes('ALREADY_EXISTS') || msg.includes('409') || msg.includes('FAILED_PRECONDITION')) {
+      return { ok: false, reason: 'already_configured' };
+    }
+    throw err;
+  }
+}
+
+export async function createTeacherAuthSession(
+  nowMs = Date.now(),
+  store: TeacherAuthStore = firestoreTeacherAuthStore
+): Promise<string> {
+  // Fast stateless HMAC cookie when explicit TEACHER_SESSION_SECRET is configured
+  if (hasConfiguredEnvSessionSecret()) {
+    return createTeacherSessionToken(nowMs);
+  }
+
+  // Cross-instance serverless-safe opaque session token (only SHA-256 hash stored in Firestore)
+  const rawRandom = crypto.randomBytes(32).toString('base64url');
+  const token = `${OPAQUE_TOKEN_PREFIX}${rawRandom}`;
+  const tokenHash = sha256Hex(token);
+  const expiresAt = nowMs + TEACHER_SESSION_TTL_MS;
+
+  await store.saveSessionHash(tokenHash, expiresAt);
+  rememberOpaqueSession(tokenHash, expiresAt);
+  return token;
+}
+
+export async function verifyTeacherAuthSession(
+  token: string | undefined | null,
+  nowMs = Date.now(),
+  store: TeacherAuthStore = firestoreTeacherAuthStore
+): Promise<boolean> {
+  if (!token || typeof token !== 'string') return false;
+
+  if (!token.startsWith(OPAQUE_TOKEN_PREFIX)) {
+    return verifyTeacherSessionToken(token, nowMs);
+  }
+
+  const tokenHash = sha256Hex(token);
+  const cachedExp = opaqueSessionCache.get(tokenHash);
+  if (cachedExp !== undefined) {
+    if (cachedExp > nowMs) return true;
+    opaqueSessionCache.delete(tokenHash);
+    return false;
+  }
+
+  try {
+    const expiresAt = await store.getSessionExpiresAt(tokenHash);
+    if (expiresAt !== null && expiresAt > nowMs) {
+      rememberOpaqueSession(tokenHash, expiresAt);
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export async function revokeTeacherAuthSession(
+  token: string | undefined | null,
+  store: TeacherAuthStore = firestoreTeacherAuthStore
+): Promise<void> {
+  if (!token || typeof token !== 'string' || !token.startsWith(OPAQUE_TOKEN_PREFIX)) {
+    return;
+  }
+  const tokenHash = sha256Hex(token);
+  opaqueSessionCache.delete(tokenHash);
+  try {
+    await store.deleteSessionHash(tokenHash);
+  } catch {
+    // Ignore cleanup errors on logout
+  }
+}
+
 export function parseCookieValue(
   cookieHeader: string | undefined,
   cookieName: string
@@ -157,9 +381,33 @@ export function buildTeacherSessionCookieHeader(
   isHttps: boolean,
   clear = false
 ): string {
-  const securityFlags = isHttps ? 'SameSite=None; Secure' : 'SameSite=Lax';
+  const securityFlags = isHttps ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax';
   if (clear) {
     return `${TEACHER_SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Max-Age=0; ${securityFlags}`;
   }
   return `${TEACHER_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Max-Age=${TEACHER_SESSION_TTL_SEC}; ${securityFlags}`;
+}
+
+export function isTrustedWebOrigin(request: Request): boolean {
+  const origin = request.headers.get('origin');
+  if (!origin) return true;
+  const host = request.headers.get('x-forwarded-host') || request.headers.get('host');
+  if (!host) {
+    try {
+      const reqUrl = new URL(request.url);
+      return new URL(origin).host.toLowerCase() === reqUrl.host.toLowerCase();
+    } catch {
+      return true;
+    }
+  }
+  try {
+    const parsed = new URL(origin);
+    const allowedHosts = host
+      .split(',')
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean);
+    return allowedHosts.includes(parsed.host.toLowerCase());
+  } catch {
+    return false;
+  }
 }

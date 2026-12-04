@@ -1,19 +1,28 @@
-// Web-standard (Request -> Response) handlers for the teacher login API.
-// Used by the Vercel Functions in /api/teacher, where server.ts does not run.
+// Web-standard (Request -> Response) handlers for the teacher auth API.
+// Shared by Vercel Functions (/api/teacher/*) and server-side tests.
 import {
   buildTeacherSessionCookieHeader,
-  createTeacherSessionToken,
+  claimFirstRunTeacherPassword,
+  createTeacherAuthSession,
+  getTeacherAuthStatus,
+  isTrustedWebOrigin,
+  MIN_TEACHER_PASSWORD_LENGTH,
   parseCookieValue,
+  revokeTeacherAuthSession,
   TEACHER_SESSION_COOKIE_NAME,
-  TeacherAuthConfigError,
-  verifyTeacherPassword,
-  verifyTeacherSessionToken,
+  type TeacherAuthStore,
+  verifySubmittedTeacherPassword,
+  verifyTeacherAuthSession,
 } from './teacherAuth.js';
 
 const MISSING_PASSWORD_MESSAGE = 'Vui lòng nhập mật khẩu giáo viên.';
 const WRONG_PASSWORD_MESSAGE = 'Mật khẩu chưa đúng. Vui lòng kiểm tra lại và thử lại.';
-const NOT_CONFIGURED_MESSAGE =
-  'Máy chủ chưa được cấu hình mật khẩu giáo viên. Vui lòng liên hệ quản trị viên.';
+const NEEDS_SETUP_MESSAGE =
+  'Chưa thiết lập mật khẩu giáo viên. Cô hãy tạo mật khẩu mới ngay bên dưới nhé!';
+const ALREADY_SETUP_MESSAGE =
+  'Mật khẩu giáo viên đã được thiết lập trước đó. Vui lòng nhập mật khẩu để đăng nhập.';
+const INVALID_SETUP_PASSWORD_MESSAGE = `Mật khẩu giáo viên cần có ít nhất ${MIN_TEACHER_PASSWORD_LENGTH} ký tự.`;
+const INVALID_ORIGIN_MESSAGE = 'Nguồn yêu cầu không hợp lệ.';
 
 function jsonResponse(
   body: unknown,
@@ -56,22 +65,40 @@ async function readSubmittedPassword(request: Request): Promise<string> {
   return '';
 }
 
-export function handleTeacherSession(request: Request): Response {
+export async function handleTeacherSession(
+  request: Request,
+  store?: TeacherAuthStore
+): Promise<Response> {
   let authenticated = false;
+  let needsSetup = false;
   try {
-    const token = parseCookieValue(
-      request.headers.get('cookie') ?? undefined,
-      TEACHER_SESSION_COOKIE_NAME
-    );
-    authenticated = verifyTeacherSessionToken(token);
+    const status = await getTeacherAuthStatus(store);
+    needsSetup = !status.configured;
+    if (!needsSetup) {
+      const token = parseCookieValue(
+        request.headers.get('cookie') ?? undefined,
+        TEACHER_SESSION_COOKIE_NAME
+      );
+      authenticated = await verifyTeacherAuthSession(token, Date.now(), store);
+    }
   } catch (err) {
-    if (err instanceof TeacherAuthConfigError) console.error(err.message);
+    console.error('Teacher session check error:', err);
     authenticated = false;
   }
-  return jsonResponse({ ok: true, authenticated });
+  return jsonResponse({ ok: true, authenticated, needsSetup });
 }
 
-export async function handleTeacherLogin(request: Request): Promise<Response> {
+export async function handleTeacherLogin(
+  request: Request,
+  store?: TeacherAuthStore
+): Promise<Response> {
+  if (!isTrustedWebOrigin(request)) {
+    return jsonResponse(
+      { ok: false, authenticated: false, error: INVALID_ORIGIN_MESSAGE },
+      403
+    );
+  }
+
   const password = await readSubmittedPassword(request);
   if (!password.trim()) {
     return jsonResponse(
@@ -80,30 +107,98 @@ export async function handleTeacherLogin(request: Request): Promise<Response> {
     );
   }
 
-  try {
-    if (!verifyTeacherPassword(password)) {
-      return jsonResponse(
-        { ok: false, authenticated: false, error: WRONG_PASSWORD_MESSAGE },
-        401
-      );
-    }
-    const token = createTeacherSessionToken();
-    return jsonResponse({ ok: true, authenticated: true }, 200, {
-      'Set-Cookie': buildTeacherSessionCookieHeader(token, isHttpsRequest(request), false),
-    });
-  } catch (err) {
-    if (err instanceof TeacherAuthConfigError) {
-      console.error(err.message);
-      return jsonResponse(
-        { ok: false, authenticated: false, error: NOT_CONFIGURED_MESSAGE },
-        503
-      );
-    }
-    throw err;
+  const check = await verifySubmittedTeacherPassword(password, store);
+  if (check.needsSetup) {
+    return jsonResponse(
+      {
+        ok: false,
+        authenticated: false,
+        needsSetup: true,
+        error: NEEDS_SETUP_MESSAGE,
+      },
+      409
+    );
   }
+
+  if (!check.valid) {
+    return jsonResponse(
+      { ok: false, authenticated: false, needsSetup: false, error: WRONG_PASSWORD_MESSAGE },
+      401
+    );
+  }
+
+  const token = await createTeacherAuthSession(Date.now(), store);
+  return jsonResponse({ ok: true, authenticated: true, needsSetup: false }, 200, {
+    'Set-Cookie': buildTeacherSessionCookieHeader(token, isHttpsRequest(request), false),
+  });
 }
 
-export function handleTeacherLogout(request: Request): Response {
+export async function handleTeacherSetup(
+  request: Request,
+  store?: TeacherAuthStore
+): Promise<Response> {
+  if (!isTrustedWebOrigin(request)) {
+    return jsonResponse(
+      { ok: false, authenticated: false, error: INVALID_ORIGIN_MESSAGE },
+      403
+    );
+  }
+
+  const password = await readSubmittedPassword(request);
+  if (!password.trim()) {
+    return jsonResponse(
+      { ok: false, authenticated: false, error: MISSING_PASSWORD_MESSAGE },
+      400
+    );
+  }
+
+  const result = await claimFirstRunTeacherPassword(password, store);
+  if (!result.ok) {
+    if (result.reason === 'invalid') {
+      return jsonResponse(
+        {
+          ok: false,
+          authenticated: false,
+          needsSetup: true,
+          error: INVALID_SETUP_PASSWORD_MESSAGE,
+        },
+        400
+      );
+    }
+    return jsonResponse(
+      {
+        ok: false,
+        authenticated: false,
+        needsSetup: false,
+        error: ALREADY_SETUP_MESSAGE,
+      },
+      409
+    );
+  }
+
+  const token = await createTeacherAuthSession(Date.now(), store);
+  return jsonResponse({ ok: true, authenticated: true, needsSetup: false }, 200, {
+    'Set-Cookie': buildTeacherSessionCookieHeader(token, isHttpsRequest(request), false),
+  });
+}
+
+export async function handleTeacherLogout(
+  request: Request,
+  store?: TeacherAuthStore
+): Promise<Response> {
+  if (!isTrustedWebOrigin(request)) {
+    return jsonResponse(
+      { ok: false, authenticated: false, error: INVALID_ORIGIN_MESSAGE },
+      403
+    );
+  }
+
+  const token = parseCookieValue(
+    request.headers.get('cookie') ?? undefined,
+    TEACHER_SESSION_COOKIE_NAME
+  );
+  await revokeTeacherAuthSession(token, store);
+
   return jsonResponse({ ok: true, authenticated: false }, 200, {
     'Set-Cookie': buildTeacherSessionCookieHeader('', isHttpsRequest(request), true),
   });

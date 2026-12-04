@@ -1,5 +1,4 @@
 import express from 'express';
-import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -14,12 +13,21 @@ import {
 } from './src/server/lessonAttachmentStore.ts';
 import {
   buildTeacherSessionCookieHeader,
-  createTeacherSessionToken,
+  claimFirstRunTeacherPassword,
+  createTeacherAuthSession,
+  getTeacherAuthStatus,
+  MIN_TEACHER_PASSWORD_LENGTH,
   parseCookieValue,
+  revokeTeacherAuthSession,
   TEACHER_SESSION_COOKIE_NAME,
-  verifyTeacherPassword,
-  verifyTeacherSessionToken,
+  verifySubmittedTeacherPassword,
+  verifyTeacherAuthSession,
 } from './src/server/teacherAuth.ts';
+import {
+  loadQuizMediaImage,
+  QUIZ_MEDIA_ID_REGEX,
+  saveQuizMediaImage,
+} from './src/server/quizMediaStore.ts';
 import {
   commitFirestoreWrites,
   getFirestoreDoc,
@@ -71,11 +79,11 @@ function isTrustedOrigin(req: express.Request): boolean {
   }
 }
 
-function requireTeacherSession(
+async function requireTeacherSession(
   req: express.Request,
   res: express.Response,
   next: express.NextFunction
-): void {
+): Promise<void> {
   if (req.method !== 'GET' && req.method !== 'HEAD' && !isTrustedOrigin(req)) {
     res.status(403).json({
       ok: false,
@@ -84,7 +92,8 @@ function requireTeacherSession(
     return;
   }
   const token = parseCookieValue(req.headers.cookie, TEACHER_SESSION_COOKIE_NAME);
-  if (!verifyTeacherSessionToken(token)) {
+  const authenticated = await verifyTeacherAuthSession(token);
+  if (!authenticated) {
     res.status(401).json({
       ok: false,
       error: 'Vui lòng đăng nhập chế độ Giáo viên để thực hiện thao tác này.',
@@ -106,99 +115,6 @@ async function startServer() {
     submittedAttemptIds.add(attemptId);
   };
 
-  const ALLOWED_QUIZ_IMAGE_MIMES = new Set([
-    'image/png',
-    'image/jpeg',
-    'image/webp',
-    'image/gif',
-    'image/bmp',
-  ]);
-  const MAX_QUIZ_IMAGE_DATA_URL_LEN = 750_000;
-  const QUIZ_MEDIA_ID_REGEX = /^qm-[a-zA-Z0-9_-]{6,40}$/;
-
-  const quizMediaCache = new Map<string, { mimeType: string; buffer: Buffer }>();
-  const cacheQuizMedia = (mediaId: string, entry: { mimeType: string; buffer: Buffer }) => {
-    if (quizMediaCache.has(mediaId)) {
-      quizMediaCache.delete(mediaId);
-    } else if (quizMediaCache.size >= 250) {
-      const oldestKey = quizMediaCache.keys().next().value;
-      if (oldestKey) quizMediaCache.delete(oldestKey);
-    }
-    quizMediaCache.set(mediaId, entry);
-  };
-
-  const parseAndValidateImageDataUrl = (raw: string): {
-    mimeType: string;
-    dataUrl: string;
-    buffer: Buffer;
-  } => {
-    const trimmed = String(raw ?? '').trim();
-    const match = trimmed.match(
-      /^data:(image\/(?:png|jpeg|jpg|webp|gif|bmp));base64,([a-zA-Z0-9+/=\s]+)$/i
-    );
-    if (!match) {
-      throw new Error(
-        'Định dạng hình ảnh chưa hỗ trợ. Vui lòng chọn ảnh PNG, JPG, WEBP, GIF hoặc BMP.'
-      );
-    }
-    const mimeType =
-      match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
-    if (!ALLOWED_QUIZ_IMAGE_MIMES.has(mimeType)) {
-      throw new Error('Định dạng hình ảnh không được phép.');
-    }
-    const base64Body = match[2].replace(/\s+/g, '');
-    const dataUrl = `data:${mimeType};base64,${base64Body}`;
-    if (dataUrl.length > MAX_QUIZ_IMAGE_DATA_URL_LEN) {
-      throw new Error('Hình ảnh quá lớn (tối đa khoảng 500 KB sau khi nén).');
-    }
-    const buffer = Buffer.from(base64Body, 'base64');
-    if (buffer.byteLength === 0) {
-      throw new Error('Dữ liệu hình ảnh bị trống hoặc hỏng.');
-    }
-    return { mimeType, dataUrl, buffer };
-  };
-
-  const saveQuizMediaImage = async (params: {
-    mimeType?: string;
-    dataUrl: string;
-  }): Promise<string> => {
-    const validated = parseAndValidateImageDataUrl(params.dataUrl);
-    const hash = crypto
-      .createHash('sha256')
-      .update(validated.dataUrl, 'utf8')
-      .digest('hex')
-      .slice(0, 18);
-    const mediaId = `qm-${hash}`;
-
-    if (!quizMediaCache.has(mediaId)) {
-      const existing = await getFirestoreDoc<Record<string, unknown>>(
-        'review_quiz_media',
-        mediaId
-      );
-      if (!existing) {
-        await commitFirestoreWrites([
-          {
-            type: 'set',
-            collectionId: 'review_quiz_media',
-            docId: mediaId,
-            data: {
-              isPublic: true,
-              mimeType: validated.mimeType,
-              dataUrl: validated.dataUrl,
-            },
-            serverTimestampFields: ['createdAt'],
-          },
-        ]);
-      }
-      cacheQuizMedia(mediaId, {
-        mimeType: validated.mimeType,
-        buffer: validated.buffer,
-      });
-    }
-
-    return `/api/quiz-media/${mediaId}`;
-  };
-
   const app = express();
   app.set('trust proxy', 1);
 
@@ -206,14 +122,99 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.get('/api/teacher/session', (req, res) => {
-    const token = parseCookieValue(req.headers.cookie, TEACHER_SESSION_COOKIE_NAME);
-    const authenticated = verifyTeacherSessionToken(token);
+  app.get('/api/teacher/session', async (req, res) => {
+    let authenticated = false;
+    let needsSetup = false;
+    try {
+      const status = await getTeacherAuthStatus();
+      needsSetup = !status.configured;
+      if (!needsSetup) {
+        const token = parseCookieValue(req.headers.cookie, TEACHER_SESSION_COOKIE_NAME);
+        authenticated = await verifyTeacherAuthSession(token);
+      }
+    } catch (err) {
+      console.error('Teacher session check error:', err);
+    }
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true, authenticated });
+    res.json({ ok: true, authenticated, needsSetup });
   });
 
-  app.post('/api/teacher/login', express.json({ limit: '16kb' }), (req, res) => {
+  app.post('/api/teacher/setup', express.json({ limit: '16kb' }), async (req, res) => {
+    if (!isTrustedOrigin(req)) {
+      res.status(403).json({
+        ok: false,
+        authenticated: false,
+        error: 'Nguồn yêu cầu không hợp lệ.',
+      });
+      return;
+    }
+
+    const password =
+      req.body && typeof req.body === 'object' && 'password' in req.body
+        ? String((req.body as { password?: unknown }).password ?? '')
+        : '';
+
+    if (!password.trim()) {
+      res.status(400).json({
+        ok: false,
+        authenticated: false,
+        needsSetup: true,
+        error: 'Vui lòng nhập mật khẩu giáo viên.',
+      });
+      return;
+    }
+
+    try {
+      const result = await claimFirstRunTeacherPassword(password);
+      if (!result.ok) {
+        if (result.reason === 'invalid') {
+          res.status(400).json({
+            ok: false,
+            authenticated: false,
+            needsSetup: true,
+            error: `Mật khẩu giáo viên cần có ít nhất ${MIN_TEACHER_PASSWORD_LENGTH} ký tự.`,
+          });
+          return;
+        }
+        res.status(409).json({
+          ok: false,
+          authenticated: false,
+          needsSetup: false,
+          error:
+            'Mật khẩu giáo viên đã được thiết lập trước đó. Vui lòng nhập mật khẩu để đăng nhập.',
+        });
+        return;
+      }
+
+      const token = await createTeacherAuthSession();
+      res.setHeader(
+        'Set-Cookie',
+        buildTeacherSessionCookieHeader(token, isHttpsRequest(req), false)
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, authenticated: true, needsSetup: false });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        authenticated: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Không thể thiết lập mật khẩu giáo viên. Vui lòng thử lại.',
+      });
+    }
+  });
+
+  app.post('/api/teacher/login', express.json({ limit: '16kb' }), async (req, res) => {
+    if (!isTrustedOrigin(req)) {
+      res.status(403).json({
+        ok: false,
+        authenticated: false,
+        error: 'Nguồn yêu cầu không hợp lệ.',
+      });
+      return;
+    }
+
     const password =
       req.body && typeof req.body === 'object' && 'password' in req.body
         ? String((req.body as { password?: unknown }).password ?? '')
@@ -228,25 +229,58 @@ async function startServer() {
       return;
     }
 
-    if (!verifyTeacherPassword(password)) {
-      res.status(401).json({
+    try {
+      const check = await verifySubmittedTeacherPassword(password);
+      if (check.needsSetup) {
+        res.status(409).json({
+          ok: false,
+          authenticated: false,
+          needsSetup: true,
+          error: 'Chưa thiết lập mật khẩu giáo viên. Cô hãy tạo mật khẩu mới ngay bên dưới nhé!',
+        });
+        return;
+      }
+
+      if (!check.valid) {
+        res.status(401).json({
+          ok: false,
+          authenticated: false,
+          needsSetup: false,
+          error: 'Mật khẩu chưa đúng. Vui lòng kiểm tra lại và thử lại.',
+        });
+        return;
+      }
+
+      const token = await createTeacherAuthSession();
+      res.setHeader(
+        'Set-Cookie',
+        buildTeacherSessionCookieHeader(token, isHttpsRequest(req), false)
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, authenticated: true, needsSetup: false });
+    } catch (err) {
+      res.status(500).json({
         ok: false,
         authenticated: false,
-        error: 'Mật khẩu chưa đúng. Vui lòng kiểm tra lại và thử lại.',
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Không thể kiểm tra mật khẩu giáo viên. Vui lòng thử lại.',
+      });
+    }
+  });
+
+  app.post('/api/teacher/logout', async (req, res) => {
+    if (!isTrustedOrigin(req)) {
+      res.status(403).json({
+        ok: false,
+        authenticated: false,
+        error: 'Nguồn yêu cầu không hợp lệ.',
       });
       return;
     }
-
-    const token = createTeacherSessionToken();
-    res.setHeader(
-      'Set-Cookie',
-      buildTeacherSessionCookieHeader(token, isHttpsRequest(req), false)
-    );
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true, authenticated: true });
-  });
-
-  app.post('/api/teacher/logout', (req, res) => {
+    const token = parseCookieValue(req.headers.cookie, TEACHER_SESSION_COOKIE_NAME);
+    await revokeTeacherAuthSession(token);
     res.setHeader(
       'Set-Cookie',
       buildTeacherSessionCookieHeader('', isHttpsRequest(req), true)
@@ -359,28 +393,16 @@ async function startServer() {
         return;
       }
 
-      let cached = quizMediaCache.get(mediaId);
-      if (cached) {
-        // Refresh LRU order
-        cacheQuizMedia(mediaId, cached);
-      } else {
-        const doc = await getFirestoreDoc<Record<string, unknown>>(
-          'review_quiz_media',
-          mediaId
-        );
-        if (!doc || typeof doc.dataUrl !== 'string') {
-          res.status(404).send('Không tìm thấy hình ảnh câu hỏi.');
-          return;
-        }
-        const validated = parseAndValidateImageDataUrl(doc.dataUrl);
-        cached = { mimeType: validated.mimeType, buffer: validated.buffer };
-        cacheQuizMedia(mediaId, cached);
+      const entry = await loadQuizMediaImage(mediaId);
+      if (!entry) {
+        res.status(404).send('Không tìm thấy hình ảnh câu hỏi.');
+        return;
       }
 
-      res.setHeader('Content-Type', cached.mimeType);
+      res.setHeader('Content-Type', entry.mimeType);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      res.send(cached.buffer);
+      res.send(entry.buffer);
     } catch {
       res.status(404).send('Không tìm thấy hình ảnh câu hỏi.');
     }

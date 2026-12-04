@@ -758,5 +758,50 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if isValidId(mediaId) && isTeacher();
     }
+
+    function isValidTeacherAuth(data) {
+      return data.keys().hasAll(['passwordHash', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['passwordHash', 'createdAt', 'updatedAt'])
+        && data.passwordHash is string
+        && data.passwordHash.size() >= 40
+        && data.passwordHash.size() <= 260
+        && data.passwordHash.matches('^scrypt\\$[a-f0-9]{32,64}\\$[a-f0-9]{64,128}$');
+    }
+
+    function isValidTeacherSession(data) {
+      return data.keys().hasAll(['expiresAt', 'createdAt'])
+        && data.keys().hasOnly(['expiresAt', 'createdAt'])
+        && data.expiresAt is int
+        && data.expiresAt > 0;
+    }
+
+    match /teacher_auth/{docId} {
+      allow get: if docId == 'main';
+      allow list: if false;
+      allow create: if docId == 'main'
+        && isTeacher()
+        && isValidTeacherAuth(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if docId == 'main'
+        && isTeacher()
+        && isValidTeacherAuth(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['passwordHash', 'updatedAt'])
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /teacher_sessions/{tokenHash} {
+      allow get: if tokenHash is string && tokenHash.matches('^[a-f0-9]{64}$');
+      allow list: if false;
+      allow create: if tokenHash is string
+        && tokenHash.matches('^[a-f0-9]{64}$')
+        && isTeacher()
+        && isValidTeacherSession(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if tokenHash is string && tokenHash.matches('^[a-f0-9]{64}$') && isTeacher();
+    }
   }
 }
